@@ -865,10 +865,18 @@ def demote_shoreline_without_water_neighbor(
                 if not has_ocean and not _has_water_diagonal(x, y):
                     lines[y][x] = "G"
             elif ch == "L":
+                # Count real inland water AND neighboring L/R. After close_lake_shoreline_gaps
+                # promotes ~→L, outer corner/endcap L cells often touch only L — demoting those
+                # to G drops the bank tiles (missing endcaps on stepped shores).
                 has_lake = any(
                     0 <= nx < width and 0 <= ny < height
-                    and _cell(nx, ny) in WATER_CHARS
-                    and (nx, ny) not in ocean_connected
+                    and (
+                        _cell(nx, ny) in ("L", "R")
+                        or (
+                            _cell(nx, ny) in WATER_CHARS
+                            and (nx, ny) not in ocean_connected
+                        )
+                    )
                     for nx, ny in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)]
                 )
                 if not has_lake and not _has_water_diagonal(x, y):
@@ -3438,9 +3446,16 @@ def paint_map_to_png(
         _lm = _to_int_map(lake_cfg.get("lake_map"))
         if _lm:
             lake_map_override = _lm
-        _lst = _to_int_map(lake_cfg.get("special_tiles"))
-        if _lst:
-            lake_special_tiles = _lst
+        # special_tiles use string keys (deep_n_shallow_ew_land_s, etc.)
+        _lst_raw = lake_cfg.get("special_tiles")
+        if isinstance(_lst_raw, dict):
+            for key, val in _lst_raw.items():
+                if str(key).startswith("_"):
+                    continue
+                try:
+                    lake_special_tiles[str(key)] = int(val)
+                except (TypeError, ValueError):
+                    continue
         lr = lake_cfg.get("range")
         if isinstance(lr, (list, tuple)) and len(lr) >= 2:
             lake_range_override = (int(lr[0]), int(lr[1]))
@@ -4065,7 +4080,9 @@ def paint_map_to_png(
                     if 0 <= nx < width and 0 <= ny < height:
                         r = ascii_lines[ny] if ny < len(ascii_lines) else ""
                         nc = r[nx] if nx < len(r) else "."
-                        if nc in LAKE_WATER_CHARS:
+                        # Real water only: L/R bank cells hemming grass must not clear the cell
+                        # (that left transparent holes where endcap steps pinch a G tile).
+                        if nc in WATER_CHARS:
                             count += 1
                 return count
 
@@ -4137,33 +4154,120 @@ def paint_map_to_png(
                             _paste_water(water_shallow_layer, water_shallow, dx, dy)
                         else:
                             _paste_water(water_lake_layer, water_shallow, dx, dy)
-                # Shallow water with N=deep, E=shallow, S=land, W=shallow: use tile 6 (deep-to-land transition)
+                # Tip-~ lakebank lips only: landward side is bank/land, laterals are NOT both
+                # raw water. Mid-ring ~ (E and W both ~/`) stays blank — that was the artifact bug
+                # when deep_n_shallow treated S=L as land for the whole south shallow ring.
                 if (
                     ch == WATER_CHAR
                     and (x, y) not in ocean_connected
                     and lakebank_layer
                     and grass_shoreline_lake
-                    and lake_special_tiles
+                    and lake_map_override is not None
                 ):
-                    def _raw_cell(px: int, py: int) -> str:
+                    def _raw_xy(px: int, py: int) -> str:
                         if not (0 <= py < height and 0 <= px < width):
                             return "."
                         r = ascii_lines[py] if py < len(ascii_lines) else ""
                         return r[px] if px < len(r) else "."
-                    n_raw = _raw_cell(x, y - 1)
-                    e_raw = _raw_cell(x + 1, y)
-                    s_raw = _raw_cell(x, y + 1)
-                    w_raw = _raw_cell(x - 1, y)
-                    deep_n_shallow_ew_land_s = lake_special_tiles.get("deep_n_shallow_ew_land_s")
+
+                    n_raw, e_raw, s_raw, w_raw = (
+                        _raw_xy(x, y - 1),
+                        _raw_xy(x + 1, y),
+                        _raw_xy(x, y + 1),
+                        _raw_xy(x - 1, y),
+                    )
+                    bank = frozenset("LR")
+                    land = frozenset("G.PITF") | POI_CHARS
+                    tip_mask = 0
+
+                    def _water_n(px: int, py: int) -> int:
+                        return sum(
+                            1
+                            for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0))
+                            if _raw_xy(px + dx, py + dy) in WATER_CHARS
+                        )
+
+                    # Converging-edge endcaps on shallow ~ only (leave L bank tiles alone).
+                    # Only bank crooks (two adjacent L/R + two water) — not deep-ring corners,
+                    # which floated endcaps in open shallow away from the shore.
+                    painted_endcap = False
+                    if interior_lake_tiles:
+                        endcap = None
+                        n_bank, e_bank, s_bank, w_bank = (
+                            n_raw in bank,
+                            e_raw in bank,
+                            s_raw in bank,
+                            w_raw in bank,
+                        )
+                        n_wat, e_wat, s_wat, w_wat = (
+                            n_raw in WATER_CHARS,
+                            e_raw in WATER_CHARS,
+                            s_raw in WATER_CHARS,
+                            w_raw in WATER_CHARS,
+                        )
+                        if n_bank and w_bank and e_wat and s_wat:
+                            endcap = interior_lake_tiles[0]  # 49
+                        elif n_bank and e_bank and w_wat and s_wat:
+                            endcap = interior_lake_tiles[1]  # 50
+                        elif s_bank and w_bank and n_wat and e_wat:
+                            endcap = interior_lake_tiles[2]  # 51
+                        elif s_bank and e_bank and n_wat and w_wat:
+                            endcap = interior_lake_tiles[3]  # 52
+                        if endcap is not None and lake_load_range[0] <= endcap <= lake_load_range[1]:
+                            idx = endcap - lake_load_range[0]
+                            if 0 <= idx < len(grass_shoreline_lake):
+                                lakebank_layer.paste(grass_shoreline_lake[idx], (dx, dy))
+                                painted_endcap = True
+                    # Collect tip faces; score prefers bank L with fewer water neighbors (true tip cap).
+                    # Only N/S faces, and only when the bank L is an outer tip (land beyond it).
+                    # Skip E/W finger shallows: bank on one side + deep (`) on the other — those are
+                    # west/east steps; N/S lips there look like wrong 3-sided endcaps (user: 49-52).
+                    # Also skip when a converging endcap already painted (avoids tile 6/7 overwriting 51).
+                    ew_finger = (w_raw in bank and e_raw == DEEP_WATER_CHAR) or (
+                        e_raw in bank and w_raw == DEEP_WATER_CHAR
+                    )
+                    candidates: list[tuple[int, int]] = []
                     if (
-                        deep_n_shallow_ew_land_s is not None
-                        and n_raw == DEEP_WATER_CHAR
-                        and e_raw == WATER_CHAR
-                        and s_raw not in WATER_CHARS
-                        and w_raw == WATER_CHAR
+                        not painted_endcap
+                        and not ew_finger
+                        and s_raw in bank
+                        and n_raw in WATER_CHARS
+                        and not (e_raw in WATER_CHARS and w_raw in WATER_CHARS)
                     ):
-                        if lake_load_range[0] <= deep_n_shallow_ew_land_s <= lake_load_range[1]:
-                            idx = deep_n_shallow_ew_land_s - lake_load_range[0]
+                        beyond = _raw_xy(x, y + 2)
+                        if beyond in land:
+                            candidates.append((10 - _water_n(x, y + 1), 1))
+                    if (
+                        not painted_endcap
+                        and not ew_finger
+                        and n_raw in bank
+                        and s_raw in WATER_CHARS
+                        and not (e_raw in WATER_CHARS and w_raw in WATER_CHARS)
+                    ):
+                        beyond = _raw_xy(x, y - 2)
+                        if beyond in land:
+                            candidates.append((10 - _water_n(x, y - 1), 4))
+                    if not painted_endcap and not candidates:
+                        if (
+                            not ew_finger
+                            and n_raw in WATER_CHARS
+                            and s_raw in land
+                            and not (e_raw in WATER_CHARS and w_raw in WATER_CHARS)
+                        ):
+                            tip_mask = 1
+                        elif (
+                            not ew_finger
+                            and s_raw in WATER_CHARS
+                            and n_raw in land
+                            and not (e_raw in WATER_CHARS and w_raw in WATER_CHARS)
+                        ):
+                            tip_mask = 4
+                    elif not painted_endcap and candidates:
+                        tip_mask = max(candidates, key=lambda t: t[0])[1]
+                    if tip_mask:
+                        tip_tile = lake_map_override.get(tip_mask)
+                        if tip_tile is not None and lake_load_range[0] <= tip_tile <= lake_load_range[1]:
+                            idx = tip_tile - lake_load_range[0]
                             if 0 <= idx < len(grass_shoreline_lake):
                                 lakebank_layer.paste(grass_shoreline_lake[idx], (dx, dy))
             # Grass layer: shoreline tiles for water-adjacent land, explicit B/L/R, and inset connectors.
@@ -4184,7 +4288,8 @@ def paint_map_to_png(
                     return None, False
                 land_chars = frozenset("G.P") | POI_CHARS | frozenset("ITF")
                 adj_lake = _adjacent_to_lake_shoreline_cell(x, y)
-                explicit_shore = shore_ch in ("B", "L", "R")
+                # Raw L/R must stay shoreline even if shore_ascii demoted them to G
+                explicit_shore = shore_ch in ("B", "L", "R") or ch in ("L", "R")
                 inset_candidate = (
                     (ch in land_chars)
                     and wmask == 0
@@ -4585,7 +4690,8 @@ def paint_map_to_png(
                                     resolved_shore_tiles[(x, y)] = junction_tile_3_v
                                     return grass_shoreline[idx], True
                     direct_lake_special_tile = None
-                    if shore_ch == "L" and lake_special_tiles:
+                    # Use raw ch (not shore-promoted L): never stamp bank tiles onto ~/` cells.
+                    if ch == "L" and lake_special_tiles:
                         north_raw = ascii_lines[y - 1][x] if y - 1 >= 0 and x < len(ascii_lines[y - 1]) else "."
                         east_raw = ascii_lines[y][x + 1] if x + 1 < len(ascii_lines[y]) else "."
                         south_raw = ascii_lines[y + 1][x] if y + 1 < height and x < len(ascii_lines[y + 1]) else "."
@@ -4607,12 +4713,12 @@ def paint_map_to_png(
                             idx = direct_lake_special_tile - lake_range_override[0]
                             if 0 <= idx < len(grass_shoreline_lake):
                                 return grass_shoreline_lake[idx], True
-                    # Special: south_of_n_edge (e.g. 49) for U inlet, single-edge caps, and diagonal corners
+                    # Special: south_of_n_edge (e.g. 49) for U inlet on real L banks only
                     south_of_n_edge_tile = lake_special_tiles.get("south_of_n_edge") if lake_special_tiles else None
                     use_south_of_n_edge = False
                     if (
                         south_of_n_edge_tile is not None
-                        and shore_ch == "L"
+                        and ch == "L"
                         and grass_shoreline_lake
                         and lakesrivers_sheet_path
                         and lake_load_range[0] <= south_of_n_edge_tile <= lake_load_range[1]
@@ -4640,22 +4746,8 @@ def paint_map_to_png(
                                 south_tile = lake_map_override.get(south_mask, lake_range_override[0]) if lake_map_override else 6
                                 if south_tile == 6:
                                     use_south_of_n_edge = True
-                        # Case 2: Single-edge (1,2,4,8) - use tile 49 to avoid wrong orientation (grass facing water)
-                        if not use_south_of_n_edge and lake_mask_check in (1, 2, 4, 8):
-                            use_south_of_n_edge = True
-                        # Case 3: Corner (3,6,9,12) with diagonal water - use tile 49 to avoid diagonal gap
-                        if not use_south_of_n_edge and lake_mask_check in (3, 6, 9, 12):
-                            diag_water = False
-                            if lake_mask_check == 3:  # N+E corner -> NE diagonal
-                                diag_water = _get_ascii_cell(x + 1, y - 1) in LAKE_WATER_CHARS
-                            elif lake_mask_check == 6:  # S+E corner -> SE diagonal
-                                diag_water = _get_ascii_cell(x + 1, y + 1) in LAKE_WATER_CHARS
-                            elif lake_mask_check == 9:  # N+W corner -> NW diagonal
-                                diag_water = _get_ascii_cell(x - 1, y - 1) in LAKE_WATER_CHARS
-                            elif lake_mask_check == 12:  # S+W corner -> SW diagonal
-                                diag_water = _get_ascii_cell(x - 1, y + 1) in LAKE_WATER_CHARS
-                            if diag_water:
-                                use_south_of_n_edge = True
+                        # Do NOT force tile 49 on single-edge (1/2/4/8) or outer corners (3/6/9/12):
+                        # that replaced real endcaps 4/5/6/7/8/9 and left stepped shores unfinished.
                         if use_south_of_n_edge:
                             idx = south_of_n_edge_tile - lake_load_range[0]
                             if 0 <= idx < len(grass_shoreline_lake):
@@ -4684,8 +4776,23 @@ def paint_map_to_png(
                         eff_mask = 1
                     if eff_mask == 0:
                         return None, False
-                    # L = lake shoreline: use lake tiles if available, else continent (inlets need shoreline too)
-                    if (ch == "L" or (adj_lake and ch != "B")) and grass_shoreline_lake:
+                    # L/R banks, shore-promoted L (~→L), or G/./ with real water + lake adjacency.
+                    # Do not lake-tile landlocked G that only touches L (creates holes / false banks).
+                    lake_bank_cell = (
+                        ch in ("L", "R")
+                        or shore_ch in ("L", "R")
+                        or (
+                            adj_lake
+                            and ch in ("G", ".")
+                            and shore_ch != "B"
+                            and wmask != 0
+                        )
+                    )
+                    if lake_bank_cell and grass_shoreline_lake:
+                        # Shore may promote ~→L for continuity, but never paint grassy bank
+                        # tiles onto water cells (shows as random green islands in shallows).
+                        if ch in WATER_CHARS:
+                            return None, False
                         # Use lake water chars (L/R count as water) so straight edges get correct mask
                         lake_mask = get_water_adjacency_bitmask(
                             shore_ascii_lines, x, y, water_chars=LAKE_WATER_CHARS, border_width=0
@@ -4744,8 +4851,29 @@ def paint_map_to_png(
                                 idx = tile_idx - lake_load_range[0]
                                 if 0 <= idx < len(grass_shoreline_lake):
                                     return grass_shoreline_lake[idx], True
-                            # Case 1: NESW all water (L/R/~/`) -> blank (including N=lake, E=lake, S=deep, W=lake)
+                            # Case 1: NESW all water (L/R/~/`) — blank on water cells (never stamp
+                            # grassy notch tiles 49-52 onto ~/` ). On true L/R banks, fill land notches.
                             if n_is_water and e_is_water and s_is_water and w_is_water:
+                                if ch in WATER_CHARS:
+                                    return None, False
+                                nw_land = _get_ascii_cell(x - 1, y - 1) not in LAKE_WATER_CHARS
+                                ne_land = _get_ascii_cell(x + 1, y - 1) not in LAKE_WATER_CHARS
+                                sw_land = _get_ascii_cell(x - 1, y + 1) not in LAKE_WATER_CHARS
+                                se_land = _get_ascii_cell(x + 1, y + 1) not in LAKE_WATER_CHARS
+                                if ne_land:
+                                    tile_idx = interior_lake_tiles[1]  # 50
+                                elif nw_land:
+                                    tile_idx = interior_lake_tiles[0]  # 49
+                                elif se_land:
+                                    tile_idx = interior_lake_tiles[3]  # 52
+                                elif sw_land:
+                                    tile_idx = interior_lake_tiles[2]  # 51
+                                else:
+                                    tile_idx = None
+                                if tile_idx is not None and lake_load_range[0] <= tile_idx <= lake_load_range[1]:
+                                    idx = tile_idx - lake_load_range[0]
+                                    if 0 <= idx < len(grass_shoreline_lake):
+                                        return grass_shoreline_lake[idx], True
                                 return None, False
                         if lakesrivers_sheet_path and lake_map_override is not None:
                             tile_idx = lake_map_override.get(eff_mask, lake_range_override[0])
@@ -4788,7 +4916,14 @@ def paint_map_to_png(
                             return grass_shoreline_river[riv_idx], True
                     # Interior shore corners (3,6,9,12): use 4,6,16,18 for lakes only (L or G/./P adjacent to lake)
                     # B = beach: always use shoreline.aseprite, never lakesrivers
-                    if shore_ch != "B" and (ch == "L" or is_lake or (adj_lake and ch != "B")) and eff_mask in interior_corner_masks and grass_shoreline_lake:
+                    # Never paint lakebank onto ~/` (grassy fragments float in shallows).
+                    if (
+                        shore_ch != "B"
+                        and ch not in WATER_CHARS
+                        and (ch == "L" or is_lake or (adj_lake and ch != "B"))
+                        and eff_mask in interior_corner_masks
+                        and grass_shoreline_lake
+                    ):
                         if lakesrivers_sheet_path and lake_map_override is not None:
                             tile_idx = lake_map_override.get(eff_mask, lake_range_override[0])
                             lake_start, lake_end = lake_range_override[0], lake_range_override[1]
@@ -4799,7 +4934,12 @@ def paint_map_to_png(
                             idx = tile_idx - lake_start
                             if 0 <= idx < len(grass_shoreline_lake):
                                 return grass_shoreline_lake[idx], True
-                    if shore_ch != "B" and (is_lake or (adj_lake and ch != "B")) and grass_shoreline_lake:
+                    if (
+                        shore_ch != "B"
+                        and ch not in WATER_CHARS
+                        and (is_lake or (adj_lake and ch != "B"))
+                        and grass_shoreline_lake
+                    ):
                         if lakesrivers_sheet_path and lake_map_override is not None:
                             tile_idx = lake_map_override.get(eff_mask, lake_range_override[0])
                             lake_start, lake_end = lake_range_override[0], lake_range_override[1]

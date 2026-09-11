@@ -293,9 +293,10 @@ def command_paint(args: argparse.Namespace) -> None:
 
         dirt_path: Path | None = None
         dirt_aseprite_path: Path | None = None
+        # Explicit --dirt-tile wins over terrain_config dirt_path.
         dirt_input = (
-            (terrain_cfg and terrain_cfg.get("dirt_path"))
-            or args.dirt_tile
+            args.dirt_tile
+            or (terrain_cfg and terrain_cfg.get("dirt_path"))
             or "examples/dirt.aseprite"
         )
         if dirt_input:
@@ -494,7 +495,8 @@ def command_paint(args: argparse.Namespace) -> None:
                     except ValueError:
                         pass
 
-            water_border_width = args.water_border_width or 2
+            # 0 is a valid choice (continent maps): only fall back to 2 when the flag is absent.
+            water_border_width = args.water_border_width if args.water_border_width is not None else 2
 
             grass_bitmask_config = None
             if terrain_cfg:

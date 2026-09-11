@@ -179,7 +179,7 @@
 
   "lake": {
     "range": [1, 9],
-    "description": "When lakesrivers_path is set: tiles 1-9 in lakesrivers.aseprite. lake_map maps bitmask 0-15 to 1-based tile index. special_tiles: south_of_n_edge (49), deep_n_shallow_ew_land_s (6 for ~ with N=deep,E=~,S=land,W=~). interior_lake_tiles [49,50,51,52] for L cells in interior clusters.",
+    "description": "lakesrivers tiles 1-9. lake_map bitmask→tile. Tip-~ lips paint lake_map edge tiles only when landward side is bank/land and laterals are not both ~/` (avoids mid-ring deep_n_shallow artifacts). special_tiles: south_of_n_edge 49; deep_n_shallow_ew_land_s unused for mid-ring. interior 49-52 for L notches.",
     "special_tiles": {
       "beach_west": 7,
       "south_of_n_edge": 49,
