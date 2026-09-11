@@ -4190,6 +4190,8 @@ def paint_map_to_png(
                     # Converging-edge endcaps on shallow ~ only (leave L bank tiles alone).
                     # Only bank crooks (two adjacent L/R + two water) — not deep-ring corners,
                     # which floated endcaps in open shallow away from the shore.
+                    # Also skip outer-perimeter lake corners: both bank neighbors have land
+                    # beyond them (rectangular ponds were stamping 49-52 islands into ~).
                     painted_endcap = False
                     if interior_lake_tiles:
                         endcap = None
@@ -4205,14 +4207,47 @@ def paint_map_to_png(
                             s_raw in WATER_CHARS,
                             w_raw in WATER_CHARS,
                         )
-                        if n_bank and w_bank and e_wat and s_wat:
-                            endcap = interior_lake_tiles[0]  # 49
+
+                        def _bank_beyond_land(bx: int, by: int, ox: int, oy: int) -> bool:
+                            # Step past a thick L/R bank strip to the first non-bank cell.
+                            px, py = bx + ox, by + oy
+                            for _ in range(4):
+                                chb = _raw_xy(px, py)
+                                if chb not in bank:
+                                    return chb in land
+                                px += ox
+                                py += oy
+                            return False
+
+                        # Shallow ring around deep (`): endcaps here float as islands.
+                        touches_deep = DEEP_WATER_CHAR in (n_raw, e_raw, s_raw, w_raw)
+                        outer_rect_corner = False
+                        if touches_deep:
+                            pass
+                        elif n_bank and w_bank and e_wat and s_wat:
+                            outer_rect_corner = _bank_beyond_land(x, y - 1, 0, -1) and _bank_beyond_land(
+                                x - 1, y, -1, 0
+                            )
+                            if not outer_rect_corner:
+                                endcap = interior_lake_tiles[0]  # 49
                         elif n_bank and e_bank and w_wat and s_wat:
-                            endcap = interior_lake_tiles[1]  # 50
+                            outer_rect_corner = _bank_beyond_land(x, y - 1, 0, -1) and _bank_beyond_land(
+                                x + 1, y, 1, 0
+                            )
+                            if not outer_rect_corner:
+                                endcap = interior_lake_tiles[1]  # 50
                         elif s_bank and w_bank and n_wat and e_wat:
-                            endcap = interior_lake_tiles[2]  # 51
+                            outer_rect_corner = _bank_beyond_land(x, y + 1, 0, 1) and _bank_beyond_land(
+                                x - 1, y, -1, 0
+                            )
+                            if not outer_rect_corner:
+                                endcap = interior_lake_tiles[2]  # 51
                         elif s_bank and e_bank and n_wat and w_wat:
-                            endcap = interior_lake_tiles[3]  # 52
+                            outer_rect_corner = _bank_beyond_land(x, y + 1, 0, 1) and _bank_beyond_land(
+                                x + 1, y, 1, 0
+                            )
+                            if not outer_rect_corner:
+                                endcap = interior_lake_tiles[3]  # 52
                         if endcap is not None and lake_load_range[0] <= endcap <= lake_load_range[1]:
                             idx = endcap - lake_load_range[0]
                             if 0 <= idx < len(grass_shoreline_lake):
@@ -4222,14 +4257,17 @@ def paint_map_to_png(
                     # Only N/S faces, and only when the bank L is an outer tip (land beyond it).
                     # Skip E/W finger shallows: bank on one side + deep (`) on the other — those are
                     # west/east steps; N/S lips there look like wrong 3-sided endcaps (user: 49-52).
+                    # Skip when a lateral is also bank (inner corner of L ring) — same floating-island bug.
                     # Also skip when a converging endcap already painted (avoids tile 6/7 overwriting 51).
                     ew_finger = (w_raw in bank and e_raw == DEEP_WATER_CHAR) or (
                         e_raw in bank and w_raw == DEEP_WATER_CHAR
                     )
+                    corner_bank = e_raw in bank or w_raw in bank
                     candidates: list[tuple[int, int]] = []
                     if (
                         not painted_endcap
                         and not ew_finger
+                        and not corner_bank
                         and s_raw in bank
                         and n_raw in WATER_CHARS
                         and not (e_raw in WATER_CHARS and w_raw in WATER_CHARS)
@@ -4240,6 +4278,7 @@ def paint_map_to_png(
                     if (
                         not painted_endcap
                         and not ew_finger
+                        and not corner_bank
                         and n_raw in bank
                         and s_raw in WATER_CHARS
                         and not (e_raw in WATER_CHARS and w_raw in WATER_CHARS)
@@ -4250,6 +4289,7 @@ def paint_map_to_png(
                     if not painted_endcap and not candidates:
                         if (
                             not ew_finger
+                            and not corner_bank
                             and n_raw in WATER_CHARS
                             and s_raw in land
                             and not (e_raw in WATER_CHARS and w_raw in WATER_CHARS)
@@ -4257,6 +4297,7 @@ def paint_map_to_png(
                             tip_mask = 1
                         elif (
                             not ew_finger
+                            and not corner_bank
                             and s_raw in WATER_CHARS
                             and n_raw in land
                             and not (e_raw in WATER_CHARS and w_raw in WATER_CHARS)
@@ -5150,10 +5191,15 @@ def paint_map_to_png(
                         grass_layer.paste(color_tiles[rgb], (dx, dy))
             elif display_ch in ("G", ".", "B", "L", "R") and grass_imgs:
                 tile, is_shore = _pick_grass_tile()
-                # Case 1/6: interior lake (NESW all water) returns (None, False) - paint as water (no shoreline tile)
-                # Use shore_ch: promoted ~->L cells have ch=~ but shore_ch=L
+                # Case 1/6: interior lake (NESW all water) returns (None, False) - no shoreline tile.
+                # Still paint grass under L/R so bank strips never leave transparent holes.
                 if tile is None and is_shore is False and shore_ch in ("L", "R"):
-                    pass
+                    if not cell_has_water and grass_layer:
+                        under = _visible_grass_or_default(_pick_interior_grass())
+                        if under:
+                            _paste_visible(
+                                grass_layer, under, SOLID_TILE_COLORS["G"], color_tiles
+                            )
                 else:
                     tile = tile or (
                         grass_imgs[min(grass_default_idx, len(grass_imgs) - 1)]
@@ -5167,6 +5213,18 @@ def paint_map_to_png(
                     if use_shore_layer and ch in ("G", "."):
                         fallback = SOLID_TILE_COLORS["L"] if adj_lake else SOLID_TILE_COLORS["B"]
                     if use_shore_layer:
+                        # Lake/ocean bank tiles are often sparse (corner lips). Paint grass
+                        # underneath so transparent texels don't punch holes in the map.
+                        if (
+                            not cell_has_water
+                            and grass_layer
+                            and (ch in ("L", "R", "B") or shore_ch in ("L", "R", "B"))
+                        ):
+                            under = _visible_grass_or_default(_pick_interior_grass())
+                            if under:
+                                _paste_visible(
+                                    grass_layer, under, SOLID_TILE_COLORS["G"], color_tiles
+                                )
                         # When is_shore is False (demoted: no water in neighborhood), paste grass tile, not beige fallback
                         _paste_shore_tile(
                             tile,

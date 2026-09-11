@@ -1,0 +1,404 @@
+{
+  "townhall_spawns": [
+    {
+      "x": 17,
+      "y": 29,
+      "tile": "S",
+      "type": "townhall_spawn",
+      "id": "P1",
+      "player": 1,
+      "radius": 4
+    },
+    {
+      "x": 21,
+      "y": 58,
+      "tile": "S",
+      "type": "townhall_spawn",
+      "id": "P2",
+      "player": 2,
+      "radius": 4
+    }
+  ],
+  "gold_mines": [
+    {
+      "x": 5,
+      "y": 6,
+      "tile": "M",
+      "type": "gold_mine",
+      "id": "G1",
+      "gold": 25000,
+      "radius": 2
+    },
+    {
+      "x": 45,
+      "y": 16,
+      "tile": "M",
+      "type": "gold_mine",
+      "id": "G2",
+      "gold": 25000,
+      "radius": 2
+    },
+    {
+      "x": 25,
+      "y": 45,
+      "tile": "M",
+      "type": "gold_mine",
+      "id": "G3",
+      "gold": 25000,
+      "radius": 2
+    }
+  ],
+  "creep_zones": [
+    {
+      "x": 17,
+      "y": 4,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C1",
+      "radius": 2
+    },
+    {
+      "x": 18,
+      "y": 4,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C2",
+      "radius": 2
+    },
+    {
+      "x": 19,
+      "y": 4,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C3",
+      "radius": 2
+    },
+    {
+      "x": 54,
+      "y": 28,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C4",
+      "radius": 2
+    },
+    {
+      "x": 53,
+      "y": 29,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C5",
+      "radius": 2
+    },
+    {
+      "x": 54,
+      "y": 29,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C6",
+      "radius": 2
+    },
+    {
+      "x": 55,
+      "y": 29,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C7",
+      "radius": 2
+    },
+    {
+      "x": 52,
+      "y": 30,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C8",
+      "radius": 2
+    },
+    {
+      "x": 53,
+      "y": 30,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C9",
+      "radius": 2
+    },
+    {
+      "x": 54,
+      "y": 30,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C10",
+      "radius": 2
+    },
+    {
+      "x": 55,
+      "y": 30,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C11",
+      "radius": 2
+    },
+    {
+      "x": 56,
+      "y": 30,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C12",
+      "radius": 2
+    },
+    {
+      "x": 53,
+      "y": 31,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C13",
+      "radius": 2
+    },
+    {
+      "x": 54,
+      "y": 31,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C14",
+      "radius": 2
+    },
+    {
+      "x": 55,
+      "y": 31,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C15",
+      "radius": 2
+    },
+    {
+      "x": 54,
+      "y": 32,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C16",
+      "radius": 2
+    },
+    {
+      "x": 29,
+      "y": 47,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C17",
+      "radius": 2
+    },
+    {
+      "x": 30,
+      "y": 47,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C18",
+      "radius": 2
+    },
+    {
+      "x": 31,
+      "y": 47,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C19",
+      "radius": 2
+    },
+    {
+      "x": 32,
+      "y": 47,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C20",
+      "radius": 2
+    },
+    {
+      "x": 33,
+      "y": 47,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C21",
+      "radius": 2
+    },
+    {
+      "x": 30,
+      "y": 48,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C22",
+      "radius": 2
+    },
+    {
+      "x": 31,
+      "y": 48,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C23",
+      "radius": 2
+    },
+    {
+      "x": 32,
+      "y": 48,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C24",
+      "radius": 2
+    },
+    {
+      "x": 31,
+      "y": 49,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C25",
+      "radius": 2
+    },
+    {
+      "x": 7,
+      "y": 61,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C26",
+      "radius": 2
+    },
+    {
+      "x": 7,
+      "y": 62,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C27",
+      "radius": 2
+    },
+    {
+      "x": 8,
+      "y": 62,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C28",
+      "radius": 2
+    },
+    {
+      "x": 7,
+      "y": 63,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C29",
+      "radius": 2
+    },
+    {
+      "x": 8,
+      "y": 63,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C30",
+      "radius": 2
+    },
+    {
+      "x": 9,
+      "y": 63,
+      "tile": "C",
+      "type": "creep_zone",
+      "id": "C31",
+      "radius": 2
+    }
+  ],
+  "shops": [
+    {
+      "x": 24,
+      "y": 30,
+      "tile": "H",
+      "type": "shop"
+    }
+  ],
+  "join_points": [
+    {
+      "x": 4,
+      "y": 4,
+      "tile": "J",
+      "type": "join_point"
+    },
+    {
+      "x": 50,
+      "y": 60,
+      "tile": "J",
+      "type": "join_point"
+    }
+  ],
+  "dead_ends": [
+    {
+      "x": 30,
+      "y": 17,
+      "tile": "D",
+      "type": "dead_end"
+    },
+    {
+      "x": 39,
+      "y": 22,
+      "tile": "D",
+      "type": "dead_end"
+    },
+    {
+      "x": 57,
+      "y": 55,
+      "tile": "D",
+      "type": "dead_end"
+    }
+  ],
+  "secret_npcs": [],
+  "seed": 1001,
+  "map_mode": "island",
+  "size": {
+    "width": 68,
+    "height": 68
+  },
+  "source": "Aseprite-Mappie ascii_map_gen",
+  "creep_zone_centers": [
+    {
+      "x": 54,
+      "y": 30,
+      "tile": "C",
+      "type": "creep_zone_center",
+      "id": "CZ1",
+      "radius": 2,
+      "cells": 13
+    },
+    {
+      "x": 7,
+      "y": 62,
+      "tile": "C",
+      "type": "creep_zone_center",
+      "id": "CZ2",
+      "radius": 2,
+      "cells": 6
+    },
+    {
+      "x": 31,
+      "y": 47,
+      "tile": "C",
+      "type": "creep_zone_center",
+      "id": "CZ3",
+      "radius": 2,
+      "cells": 9
+    },
+    {
+      "x": 18,
+      "y": 4,
+      "tile": "C",
+      "type": "creep_zone_center",
+      "id": "CZ4",
+      "radius": 2,
+      "cells": 3
+    }
+  ],
+  "enemy_spawn": {
+    "x": 54,
+    "y": 30,
+    "tile": "C",
+    "type": "enemy_spawn",
+    "id": "CZ1",
+    "radius": 2,
+    "cells": 13
+  },
+  "beacon": {
+    "x": 30,
+    "y": 17,
+    "tile": "D",
+    "type": "beacon"
+  }
+}

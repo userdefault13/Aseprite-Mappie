@@ -209,6 +209,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Cellular automata iterations to erode water/land boundary (0=off, 2=default). Reduces straight coastlines.",
     )
     parser.add_argument(
+        "--coast-noise-depth",
+        type=int,
+        default=0,
+        help="Island mode: max depth (tiles) the ocean is pushed into the outer land band with noise (0=off). Higher = more ragged coast.",
+    )
+    parser.add_argument(
+        "--coast-noise-scale",
+        type=float,
+        default=6.0,
+        help="Perlin scale for coast noise (larger = broader bays, smaller = choppier coast).",
+    )
+    parser.add_argument(
         "--forest-edge-iterations",
         type=int,
         default=3,
@@ -362,6 +374,41 @@ def erode_water_land_boundary(
                     changes.append((x, y, GRASS_CHAR))
         for x, y, new_ch in changes:
             grid[y][x] = new_ch
+
+
+def carve_coast_noise(
+    grid: list[list[str]],
+    width: int,
+    height: int,
+    protected: set[Point],
+    seed: int,
+    max_depth: int,
+    scale: float = 6.0,
+) -> int:
+    """Push the ocean into the outer land band with Perlin-style noise so the island coast is ragged.
+
+    For every cell, the intrusion depth is ``max_depth`` scaled by a smooth noise value; a grass
+    cell closer to the map edge than that depth becomes shallow water. Protected cells (spawns,
+    clearings, joins) are never touched. Returns the number of cells converted.
+    """
+    if max_depth <= 0 or width < 4 or height < 4:
+        return 0
+    scale = max(scale, 0.5)
+    converted = 0
+    for y in range(height):
+        for x in range(width):
+            if (x, y) in protected or grid[y][x] != GRASS_CHAR:
+                continue
+            edge_dist = min(x, y, width - 1 - x, height - 1 - y)
+            if edge_dist >= max_depth:
+                continue
+            base = perlin_like(x / scale, y / scale, seed)
+            detail = perlin_like(x / (scale / 3.0), y / (scale / 3.0), seed + 7919)
+            noise = 0.7 * base + 0.3 * detail
+            if edge_dist < noise * max_depth:
+                grid[y][x] = WATER_CHAR
+                converted += 1
+    return converted
 
 
 def _is_border_water(px: int, py: int, width: int, height: int, water_border_width: int) -> bool:
@@ -1025,7 +1072,8 @@ def collect_path_cells_from_grid(grid: list[list[str]], width: int, height: int)
 
 
 def place_spawn_points(
-    width: int, height: int, spawn_count: int, clearing_size: int, rng: random.Random
+    width: int, height: int, spawn_count: int, clearing_size: int, rng: random.Random,
+    edge_margin: int = 0,
 ) -> list[Point]:
     if spawn_count <= 0:
         raise ValueError("--spawn-count must be > 0")
@@ -1039,8 +1087,8 @@ def place_spawn_points(
     half = clearing_size // 2
     candidates = [
         (x, y)
-        for y in range(half, height - half)
-        for x in range(half, width - half)
+        for y in range(half + edge_margin, height - half - edge_margin)
+        for x in range(half + edge_margin, width - half - edge_margin)
     ]
     rng.shuffle(candidates)
 
@@ -1947,6 +1995,118 @@ def wrap_with_water_border(grid: list[list[str]], border: int) -> list[list[str]
     return out
 
 
+def inland_water_components(
+    grid: list[list[str]],
+    width: int,
+    height: int,
+    ocean_connected: set[Point] | None = None,
+) -> list[set[Point]]:
+    """Connected NESW components of inland water (~/`)."""
+    if ocean_connected is None:
+        ocean_connected = set()
+    seen: set[Point] = set()
+    components: list[set[Point]] = []
+    for y in range(height):
+        for x in range(width):
+            if grid[y][x] not in WATER_CHARS:
+                continue
+            if (x, y) in ocean_connected or (x, y) in seen:
+                continue
+            comp: set[Point] = set()
+            stack: list[Point] = [(x, y)]
+            while stack:
+                cx, cy = stack.pop()
+                if (cx, cy) in seen:
+                    continue
+                if grid[cy][cx] not in WATER_CHARS:
+                    continue
+                if (cx, cy) in ocean_connected:
+                    continue
+                seen.add((cx, cy))
+                comp.add((cx, cy))
+                for nx, ny in neighbors4(cx, cy, width, height):
+                    if (nx, ny) not in seen:
+                        stack.append((nx, ny))
+            if comp:
+                components.append(comp)
+    return components
+
+
+def component_touches_perimeter(comp: set[Point], width: int, height: int) -> bool:
+    """True if any cell is on the content edge (abuts the 2-tile tree/land wrap)."""
+    for x, y in comp:
+        if x == 0 or y == 0 or x == width - 1 or y == height - 1:
+            return True
+    return False
+
+
+def remove_lakes_not_touching_perimeter(
+    grid: list[list[str]],
+    width: int,
+    height: int,
+    ocean_connected: set[Point] | None = None,
+    fill_char: str = GRASS_CHAR,
+) -> int:
+    """Continent rule: lakes may only start from the map perimeter (2-tree border).
+
+    Inland water components that never touch the content edge are filled with grass.
+    Returns the number of water cells removed.
+    """
+    removed = 0
+    for comp in inland_water_components(grid, width, height, ocean_connected):
+        if component_touches_perimeter(comp, width, height):
+            continue
+        for x, y in comp:
+            grid[y][x] = fill_char
+            removed += 1
+    return removed
+
+
+def carve_lake_shore_into_tree_border(
+    grid: list[list[str]],
+    width: int,
+    height: int,
+    border: int = 2,
+) -> int:
+    """Deprecated name — use shrink_perimeter_lake_water_to_shore.
+
+    Kept as alias for callers; prefers shrinking water over eating trees.
+    """
+    return shrink_perimeter_lake_water_to_shore(grid, width, height, border=border)
+
+
+def shrink_perimeter_lake_water_to_shore(
+    grid: list[list[str]],
+    width: int,
+    height: int,
+    border: int = 0,
+) -> int:
+    """Keep the 2-tree border intact: water that sits on the content rim becomes L.
+
+    Lakes still *start from* the border (touch it via the L ring) without replacing T/F.
+    ``border`` is 0 on the pre-wrap content grid (rim = x/y == 0 or max), or the
+    wrap thickness on a post-wrap grid (rim = first content ring).
+    Returns number of water cells converted to L.
+    """
+    converted = 0
+    x0 = border
+    y0 = border
+    x1 = width - border - 1
+    y1 = height - border - 1
+    if x1 < x0 or y1 < y0:
+        return 0
+    for y in range(height):
+        for x in range(width):
+            if grid[y][x] not in WATER_CHARS:
+                continue
+            on_rim = x == x0 or y == y0 or x == x1 or y == y1
+            if not on_rim:
+                continue
+            grid[y][x] = LAKE_SHORELINE_CHAR
+            converted += 1
+    return converted
+
+
 def wrap_with_land_border(
     grid: list[list[str]],
     border: int,
@@ -2076,8 +2236,15 @@ def run_from_args(args: argparse.Namespace) -> None:
         path_width += 1
     path_radius = path_width // 2
 
+    # Keep spawn clearings and joins clear of the band the coast noise may carve away.
+    coast_margin = (
+        max(0, getattr(args, "coast_noise_depth", 0))
+        if getattr(args, "map_mode", "island") == "island"
+        else 0
+    )
     spawn_points = place_spawn_points(
-        args.width, args.height, args.spawn_count, args.spawn_clearing_size, rng
+        args.width, args.height, args.spawn_count, args.spawn_clearing_size, rng,
+        edge_margin=coast_margin,
     )
     clearing_half = args.spawn_clearing_size // 2
     clearing_cells = build_clearing_cells(
@@ -2087,7 +2254,7 @@ def run_from_args(args: argparse.Namespace) -> None:
     join_count = args.join_point_count if args.join_point_count > 0 else max(2, args.spawn_count // 2)
     join_forbidden = set(clearing_cells)
     if getattr(args, "map_mode", "island") == "island":
-        edge = 2
+        edge = 2 + coast_margin
         for x in range(args.width):
             for y in range(args.height):
                 if x < edge or x >= args.width - edge or y < edge or y >= args.height - edge:
@@ -2115,6 +2282,15 @@ def run_from_args(args: argparse.Namespace) -> None:
     water_target = min(int(round(total_tiles * args.water_density)), placeable)
     water_placed = place_clustered(grid, WATER_CHAR, water_target, rng, terrain_blocked)
 
+    coast_noise_depth = getattr(args, "coast_noise_depth", 0)
+    if coast_noise_depth > 0 and getattr(args, "map_mode", "island") == "island":
+        carve_coast_noise(
+            grid, args.width, args.height,
+            protected=terrain_blocked,
+            seed=rng.randrange(1 << 30),
+            max_depth=coast_noise_depth,
+            scale=getattr(args, "coast_noise_scale", 6.0),
+        )
     erode_iterations = getattr(args, "shoreline_erode_iterations", 2)
     if erode_iterations > 0:
         erode_water_land_boundary(
@@ -2127,6 +2303,16 @@ def run_from_args(args: argparse.Namespace) -> None:
     water_border = max(0, args.water_border_width) if is_island else 0
     ocean_connected = ocean_connected_water_cells(grid, args.width, args.height, water_border)
     mark_deep_water(grid, args.width, args.height, ocean_connected)
+
+    # Continent: lakes may only start from the content perimeter (2-tree border after wrap).
+    if not is_island:
+        remove_lakes_not_touching_perimeter(
+            grid, args.width, args.height, ocean_connected=ocean_connected
+        )
+        # Water on the rim becomes L so the 2-tree wrap stays intact above a bank ring.
+        shrink_perimeter_lake_water_to_shore(grid, args.width, args.height, border=0)
+        # Deep-water marks may be stale after removals; recompute.
+        mark_deep_water(grid, args.width, args.height, ocean_connected)
 
     heightmap = generate_heightmap(
         args.width, args.height,
@@ -2772,6 +2958,9 @@ def run_from_args(args: argparse.Namespace) -> None:
     else:
         # Continent mode: 2-tile land-with-trees border
         grid = wrap_with_land_border(grid, border_width, rng, tree_fraction=0.7)
+        # Safety: if any water still abuts the tree wrap, shrink it to L (never eat trees).
+        h_wrap, w_wrap = len(grid), len(grid[0]) if grid else 0
+        shrink_perimeter_lake_water_to_shore(grid, w_wrap, h_wrap, border=border_width)
 
     # After wrap: new ocean/lake shore or tree border may touch paths; re-sync path set from grid.
     h_final = len(grid)
