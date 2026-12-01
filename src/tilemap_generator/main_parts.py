@@ -32,7 +32,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from tilemap_generator.ase_tilemap import AseFile, read
+from tilemap_generator.ase_tilemap import AseFile, Tileset, read
 from tilemap_generator import main_autotile as at
 from tilemap_generator import main_gen as mg
 
@@ -256,6 +256,7 @@ class Catalog:
     l2_oy: int
     # assembler pools (lists of id blocks)
     pools: Dict[str, Dict[str, List[np.ndarray]]] = field(default_factory=dict)
+    ovr: Optional["FixOverrides"] = None
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -328,7 +329,170 @@ def build_catalog(root=None) -> Catalog:
             "FILL": [],  # none at pitch 4
         },
     }
+    # L1 S-face A/B from the 4-wide catalog part (#10), for a stable ABAB wall
+    for p_ in l1:
+        if p_.role == "S face (2-pitch)" and p_.w == 4 and p_.h == 5:
+            cat.pools["l1"]["S_AB"] = _split_h(p_.ids, 2)
+            break
+    attach_fix_overrides(cat, root)
     return cat
+
+
+# ---------------------------------------------------------------------------
+# Julius's seed-4006 fix, turned into assembler rules + new L2 tiles
+# ---------------------------------------------------------------------------
+
+FIX_NAME = "julius_seed4006_fixed_2026-11-30.aseprite"
+
+# Catalog L2 ids whose top/grass fringe he painted over with plateau tan
+# when the cap sits inland on L1 (learned from the west N-rim of seed 4006).
+L2_INLAND_N_SRC = (1, 2, 3, 4, 5, 7)
+
+
+@dataclass
+class FixOverrides:
+    """New L2 tiles + id remaps learned from his stored indices on seed 4006."""
+    replace: Dict[int, int] = field(default_factory=dict)  # catalog id -> new id
+    s2: Optional[np.ndarray] = None  # (9, 2) preferred L2 S-face variant unit
+    sw_tip: Optional[int] = None
+    se_tip: Optional[int] = None
+    new_from: Optional[Path] = None
+
+
+def _fix_path(root=None) -> Optional[Path]:
+    root = at._root(root)
+    for pth in (
+        root / "assets" / "reference" / FIX_NAME,
+        Path("/workspace/mappie/ref") / FIX_NAME,
+    ):
+        if pth.is_file():
+            return pth
+    return None
+
+
+def attach_fix_overrides(cat: Catalog, root=None) -> None:
+    """Append the new L2 tiles he painted and record inland-N / south-tip remaps.
+
+    His saved tileset re-indexed many existing L2 tiles; we keep the catalog
+    ids 0..n-1 stable and only *append* pixel-new tiles.
+    """
+    src = _fix_path(root)
+    if src is None:
+        return
+    fx = read(src)
+    cat_ts = cat.ase.tilesets[1].tiles
+    fix_ts = fx.tilesets[1].tiles
+    inv = {cat_ts[i].tobytes(): i for i in range(cat_ts.shape[0])}
+    # used new tiles in his fix, in a stable order (skip unused drafts)
+    used = set()
+    for cel in fx.cels:
+        if cel.layer == 1 and cel.ids is not None:
+            used.update(int(v) for v in cel.ids.ravel() if v)
+    # new tiles (no pixel in the catalog) that he actually stamped, plus
+    # any of the inland-N source ids he replaced (fix id may be 1, 195, ...)
+    new_blocks = []
+    # map: catalog src id -> first appended copy of the tile he used in its place
+    # We'll bind by the known (gen_id -> fix_id) replacements on seed 4006:
+    #   1->fix1, 7->fix195, 2->fix196, 3->fix197, 4->fix198, 5->fix199
+    #   SW tip was catalog 68 at (ys+4,x0) -> fix 194
+    #   SE tip -> fix 193
+    wanted_fix_ids = [1, 195, 196, 197, 198, 199, 194, 193]
+    bind_src = {1: 1, 195: 7, 196: 2, 197: 3, 198: 4, 199: 5, 194: 68, 193: 79}
+    replace: Dict[int, int] = {}
+    tips = {}
+    n0 = int(cat_ts.shape[0])
+    appended = []
+    for j in wanted_fix_ids:
+        if j >= fix_ts.shape[0]:
+            continue
+        tile = fix_ts[j]
+        sig = tile.tobytes()
+        if sig in inv:
+            new_id = inv[sig]
+        else:
+            new_id = n0 + len(appended)
+            appended.append(tile.copy())
+            inv[sig] = new_id
+        src_id = bind_src[j]
+        if j in (194, 193):
+            tips[j] = new_id
+        else:
+            replace[src_id] = new_id
+    if appended:
+        ext = np.concatenate([cat_ts, np.stack(appended, axis=0)], axis=0)
+        ts = cat.ase.tilesets[1]
+        cat.ase.tilesets[1] = Tileset(
+            id=ts.id, tile_w=ts.tile_w, tile_h=ts.tile_h, tiles=ext, name=ts.name,
+        )
+    # preferred L2 S-face: right 2 columns of catalog #16 / #21 (variant unit)
+    s2 = None
+    for p_ in cat.l2:
+        if p_.role == "S face" and p_.w == 4 and p_.h == 9 and 91 in p_.ids:
+            s2 = p_.ids[:, 2:4].copy()
+            # stamp a 4-wide wall of the variant (not the default #07 pair)
+            s4 = np.concatenate([s2, s2], axis=1)
+            cat.pools["l2"]["S"] = [s4]
+            cat.pools["l2"]["S2"] = [s2]
+            break
+    cat.ovr = FixOverrides(
+        replace=replace, s2=s2,
+        sw_tip=tips.get(194), se_tip=tips.get(193), new_from=src,
+    )
+
+
+def _pick_run(pool: List[np.ndarray], rng: random.Random, n: int) -> List[Optional[np.ndarray]]:
+    """One part for the whole wall (no mid-run random swaps)."""
+    if n <= 0:
+        return []
+    b = _pick(pool, rng)
+    return [b] * n
+
+
+def _apply_l2_inland_n(dst: np.ndarray, x0: int, y0: int, wtot: int, ovr: FixOverrides) -> None:
+    """Replace grass-fringed L2 N-rim tiles with his inland (dirt-top) tiles."""
+    if not ovr.replace:
+        return
+    H, W = dst.shape
+    y1, x1 = min(H, y0 + 3), min(W, x0 + wtot)
+    ys, xs = max(0, y0), max(0, x0)
+    if y1 <= ys or x1 <= xs:
+        return
+    band = dst[ys: y1, xs: x1]
+    for old, new in ovr.replace.items():
+        band[band == old] = new
+
+
+def _flatten_l2_south(dst: np.ndarray, x0: int, ys: int, wtot: int, ovr: FixOverrides) -> None:
+    """Fill the 45-degree SW/SE cuts with the S-face variant; place his tip tiles.
+
+    Lower 5 rows of the 9-tall south become a straight cliff (1-tile west indent
+    kept on rows 5-8, matching his SW). Does not extend past the existing width.
+    """
+    s2 = ovr.s2
+    if s2 is None or s2.shape[0] < 9:
+        return
+    H, W = dst.shape
+    for row in range(4, 9):
+        yy = ys + row
+        if not (0 <= yy < H):
+            continue
+        for i in range(wtot):
+            xx = x0 + i
+            if not (0 <= xx < W):
+                continue
+            if row >= 5 and i == 0:
+                continue
+            # phase 0 at the first filled column (x0+1 on rows 5-8, x0 on row 4)
+            phase = (i - 1) % 2 if row >= 5 else i % 2
+            if row == 4 and i == 0:
+                continue  # tip goes here after the loop
+            dst[yy, xx] = int(s2[row, phase])
+    yy = ys + 4
+    if 0 <= yy < H:
+        if ovr.sw_tip is not None and 0 <= x0 < W:
+            dst[yy, x0] = int(ovr.sw_tip)
+        if ovr.se_tip is not None and 0 <= x0 + wtot - 1 < W:
+            dst[yy, x0 + wtot - 1] = int(ovr.se_tip)
 
 
 # ---------------------------------------------------------------------------
@@ -478,11 +642,12 @@ def stamp_l1_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
 
     stamp(dst, P("NW"), y0, x0)
     stamp(dst, P("NE"), y0, x0 + 5 + 2 * n_n)
+    n_run = _pick_run(pools.get("N", []), rng, n_n)
+    fu_run = _pick_run(pools.get("FILL", []), rng, n_n)
     for i in range(n_n):
-        stamp(dst, P("N"), y0, x0 + 5 + 2 * i)
-        fu = _pick(pools.get("FILL", []), rng)
-        if fu is not None:
-            stamp(dst, fu, y0 + 2, x0 + 5 + 2 * i)
+        stamp(dst, n_run[i], y0, x0 + 5 + 2 * i)
+        if fu_run[i] is not None:
+            stamp(dst, fu_run[i], y0 + 2, x0 + 5 + 2 * i)
         else:
             missing["l1:missing_part:FILL"] += 1
     for j in range(n_mid):
@@ -498,8 +663,13 @@ def stamp_l1_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
     ys = y0 + 4 + 2 * n_mid
     stamp(dst, P("SW"), ys, x0)
     stamp(dst, P("SE"), ys, x0 + wtot - 4)
+    ab = pools.get("S_AB")
+    if ab and len(ab) == 2:
+        s_run = [ab[i % 2] for i in range(n_n + 1)]
+    else:
+        s_run = _pick_run(pools.get("S", []), rng, n_n + 1)
     for i in range(n_n + 1):
-        stamp(dst, P("S"), ys + 1, x0 + 4 + 2 * i)
+        stamp(dst, s_run[i], ys + 1, x0 + 4 + 2 * i)
     # plug corner-hole / S-shoulder cells that the parts leave empty
     fu = _pick(pools.get("FILL", []), rng)
     if fu is not None:
@@ -518,7 +688,8 @@ def stamp_l1_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
 
 def stamp_l2_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
                   x0: int, y0: int, n_n: int, n_mid: int,
-                  rng: random.Random, missing: Counter) -> Tuple[int, int]:
+                  rng: random.Random, missing: Counter,
+                  ovr: Optional[FixOverrides] = None) -> Tuple[int, int]:
     n_n = max(0, n_n)
     n_mid = max(0, n_mid)
     wtot = 10 + 4 * n_n
@@ -537,8 +708,9 @@ def stamp_l2_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
 
     stamp(dst, P("NW"), y0, x0)
     stamp(dst, P("NE"), y0, x0 + 5 + 4 * n_n)
+    n_run = _pick_run(pools.get("N", []), rng, n_n)
     for i in range(n_n):
-        stamp(dst, P("N"), y0, x0 + 5 + 4 * i)
+        stamp(dst, n_run[i], y0, x0 + 5 + 4 * i)
     for j in range(n_mid):
         yy = y0 + 3 + 4 * j
         stamp(dst, P("W"), yy, x0)
@@ -547,8 +719,12 @@ def stamp_l2_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
     ys = y0 + 3 + 4 * n_mid
     stamp(dst, P("SW"), ys, x0)
     stamp(dst, P("SE"), ys, x0 + wtot - 5)
+    s_run = _pick_run(pools.get("S", []), rng, n_n)
     for i in range(n_n):
-        stamp(dst, P("S"), ys, x0 + 5 + 4 * i)
+        stamp(dst, s_run[i], ys, x0 + 5 + 4 * i)
+    if ovr is not None:
+        _apply_l2_inland_n(dst, x0, y0, wtot, ovr)
+        _flatten_l2_south(dst, x0, ys, wtot, ovr)
     return wtot, htot
 
 
@@ -694,11 +870,12 @@ def stamp_l1_mask(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
             tx = ox + x0 * 2
             stamp(dst, P("NW"), y0t, tx)
             stamp(dst, P("NE"), y0t, tx + 5 + 2 * n_n)
+            n_run = _pick_run(pools.get("N", []), rng, n_n)
+            fu_run = _pick_run(pools.get("FILL", []), rng, n_n)
             for i in range(n_n):
-                stamp(dst, P("N"), y0t, tx + 5 + 2 * i)
-                fu = _pick(pools.get("FILL", []), rng)
-                if fu is not None:
-                    stamp(dst, fu, y0t + 2, tx + 5 + 2 * i)
+                stamp(dst, n_run[i], y0t, tx + 5 + 2 * i)
+                if fu_run[i] is not None:
+                    stamp(dst, fu_run[i], y0t + 2, tx + 5 + 2 * i)
             # plug NW/NE built-in empties
             fu = _pick(pools.get("FILL", []), rng)
             if fu is not None:
@@ -726,8 +903,13 @@ def stamp_l1_mask(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
             wtot = 10 + 2 * n_n
             stamp(dst, P("SW"), ys, tx)
             stamp(dst, P("SE"), ys, tx + wtot - 4)
+            ab = pools.get("S_AB")
+            if ab and len(ab) == 2:
+                s_run = [ab[i % 2] for i in range(n_n + 1)]
+            else:
+                s_run = _pick_run(pools.get("S", []), rng, n_n + 1)
             for i in range(n_n + 1):
-                stamp(dst, P("S"), ys + 1, tx + 4 + 2 * i)
+                stamp(dst, s_run[i], ys + 1, tx + 4 + 2 * i)
             fu = _pick(pools.get("FILL", []), rng)
             if fu is not None:
                 for i in range(n_n + 1):
@@ -994,7 +1176,9 @@ def make_l2_on_l1(l1_tiles: np.ndarray, rng: random.Random,
     ph, pw = y1 - y0, x1 - x0
     placed: List[Tuple[int, int, int, int]] = []
     kinds: List[str] = []
+    # every map must have at least one L2 cap (no empty Layer 2)
     n_caps = 1 if rng.random() < 0.55 else (2 if rng.random() < 0.75 else 3)
+    n_caps = max(1, n_caps)
 
     def fits(tx, ty, n_n, n_mid):
         w, h = 10 + 4 * n_n, 12 + 4 * n_mid
@@ -1028,15 +1212,24 @@ def make_l2_on_l1(l1_tiles: np.ndarray, rng: random.Random,
             if w > pw or 3 + 4 * n_mid > ph:
                 continue
             tx = rng.randint(x0, max(x0, x1 - w))
-            # keep the L2 south tip on/near the L1 footprint (S may cover L1's south face)
+            # sit the L2 south tip on/near L1's south (S may cover L1's south face)
             l1ys = np.where(l1_tiles != 0)[0]
-            l1_ymax = int(l1ys.max()) + 1 if l1ys.size else ty
+            l1_ymax = int(l1ys.max()) + 1 if l1ys.size else y0 + h
             ty_hi = max(y0, min(y1 - (3 + 4 * n_mid), l1_ymax - h + 1))
             if ty_hi < y0:
                 continue
-            ty = rng.randint(y0, ty_hi)
+            ty_pref = int(np.clip(l1_ymax - h, y0, ty_hi))
+            ty = ty_pref
             if not fits(tx, ty, n_n, n_mid):
-                continue
+                # fall back to a random in-range row
+                found_ty = None
+                for ty_try in range(ty_pref, y0 - 1, -1):
+                    if fits(tx, ty_try, n_n, n_mid):
+                        found_ty = ty_try
+                        break
+                if found_ty is None:
+                    continue
+                ty = found_ty
             # gap vs already placed
             clash = False
             for px, py, pnn, pnm in placed:
@@ -1052,6 +1245,49 @@ def make_l2_on_l1(l1_tiles: np.ndarray, rng: random.Random,
             break
         if not ok:
             kinds.append("l2_unplaced")
+    if not placed:
+        # force a cap: try shrinking width, then a 10x12 peak, relax coverage
+        candidates = []
+        max_nn = max(0, (pw - 10) // 4)
+        for n_n in range(max_nn, -1, -1):
+            candidates.append((n_n, 0, "l2_ridge_forced" if n_n else "l2_peak_forced"))
+        if (0, 0, "l2_peak_forced") not in candidates:
+            candidates.append((0, 0, "l2_peak_forced"))
+        orig_fits = fits
+
+        def fits_relaxed(tx, ty, n_n, n_mid, need=0.45):
+            w, h = 10 + 4 * n_n, 12 + 4 * n_mid
+            if tx < 0 or ty < 0 or tx + w > l1_tiles.shape[1] or ty + 3 + 4 * n_mid > l1_tiles.shape[0]:
+                return False
+            body_h = 3 + 4 * n_mid
+            region = plateau[ty: ty + body_h, tx: tx + w]
+            return region.size > 0 and float(region.mean()) >= need
+
+        for need in (0.75, 0.5, 0.3):
+            found = False
+            for n_n, n_mid, kind in candidates:
+                w, h = 10 + 4 * n_n, 12 + 4 * n_mid
+                best = None
+                best_cov = -1.0
+                ty_hi = max(y0, min(l1_tiles.shape[0] - (3 + 4 * n_mid), y1 - 1))
+                tx_hi = max(x0, l1_tiles.shape[1] - w)
+                for ty in range(0, max(1, l1_tiles.shape[0] - (3 + 4 * n_mid) + 1)):
+                    for tx in range(0, max(1, l1_tiles.shape[1] - w + 1)):
+                        if not fits_relaxed(tx, ty, n_n, n_mid, need):
+                            continue
+                        body_h = 3 + 4 * n_mid
+                        cov = float(plateau[ty: ty + body_h, tx: tx + w].mean())
+                        if cov > best_cov:
+                            best_cov = cov
+                            best = (tx, ty, n_n, n_mid, kind)
+                if best is not None:
+                    tx, ty, n_n, n_mid, kind = best
+                    placed.append((tx, ty, n_n, n_mid))
+                    kinds.append(kind)
+                    found = True
+                    break
+            if found:
+                break
     return placed, kinds
 
 
@@ -1064,7 +1300,10 @@ EDGE_MARGIN = 3
 
 
 def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> dict:
+    # Shape/placement stream is independent of part-picking so a seed keeps the
+    # same coarse mask and cap position when stamp rules change.
     rng = random.Random(int(seed))
+    rng_p = random.Random(int(seed) + 1_000_003)
     W, H = size
     l1 = np.zeros((H, W), dtype=np.int64)
     l2 = np.zeros((H, W), dtype=np.int64)
@@ -1074,11 +1313,11 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
     Hc = (H - 2 * EDGE_MARGIN) // 2
     mask, kind = make_l1_mask(rng, Hc, Wc)
     ox, oy = EDGE_MARGIN, EDGE_MARGIN
-    stamp_l1_mask(l1, cat.pools["l1"], mask, ox, oy, rng, missing)
+    stamp_l1_mask(l1, cat.pools["l1"], mask, ox, oy, rng_p, missing)
     # L2 on the resulting plateau
     caps, l2_kinds = make_l2_on_l1(l1, rng, margin=4)
     for (tx, ty, n_n, n_mid) in caps:
-        stamp_l2_rect(l2, cat.pools["l2"], tx, ty, n_n, n_mid, rng, missing)
+        stamp_l2_rect(l2, cat.pools["l2"], tx, ty, n_n, n_mid, rng_p, missing, ovr=cat.ovr)
 
     l1_cells = int((l1 != 0).sum())
     l2_cells = int((l2 != 0).sum())
@@ -1089,7 +1328,7 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
     red_l1 = 0
     red_l2 = 0
     # hard fail: almost empty, or L2 mostly off the plateau
-    hard = l1_cells < 80 or (l2_cells > 0 and l2_off / max(1, l2_cells) > 0.45)
+    hard = l1_cells < 80 or l2_cells == 0 or (l2_cells > 0 and l2_off / max(1, l2_cells) > 0.45)
     # score: lower is better (evolve sorts ascending)
     # reward large elongated L1, some L2, penalize hard, off, missing
     aspect = 1.0
