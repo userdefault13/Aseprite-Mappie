@@ -22,6 +22,8 @@ import numpy as np
 
 CHUNK_LAYER = 0x2004
 CHUNK_CEL = 0x2005
+CHUNK_CEL_EXTRA = 0x2006
+CHUNK_SLICE = 0x2022
 CHUNK_PALETTE = 0x2019
 CHUNK_TILESET = 0x2023
 
@@ -60,6 +62,16 @@ class Cel:
 
 
 @dataclass
+class Slice:
+    name: str
+    x: int
+    y: int
+    w: int
+    h: int
+    frame: int = 0
+
+
+@dataclass
 class AseFile:
     width: int
     height: int
@@ -67,6 +79,7 @@ class AseFile:
     layers: List[Layer] = field(default_factory=list)
     tilesets: Dict[int, Tileset] = field(default_factory=dict)
     cels: List[Cel] = field(default_factory=list)
+    slices: List[Slice] = field(default_factory=list)
     palette: Optional[np.ndarray] = None  # (256, 4) RGBA when a palette chunk is present
 
     def tilemap(self, name: Optional[str] = None) -> Tuple[Cel, Layer, Tileset]:
@@ -164,6 +177,19 @@ def read(path) -> AseFile:
                     pending_tilesets.append((tsid, tw, th, name, raw, ntiles))
                 else:
                     out.tilesets[tsid] = Tileset(tsid, tw, th, tiles, name)
+            elif ctype == CHUNK_SLICE:
+                nkeys, sflags, _res = struct.unpack_from("<III", body, 0)
+                sname, p = _string(body, 12)
+                for _k in range(nkeys):
+                    frame, sx, sy, sw, sh = struct.unpack_from("<IiiII", body, p)
+                    p += 20
+                    if sflags & 1:  # 9-patch center
+                        p += 16
+                    if sflags & 2:  # pivot
+                        p += 8
+                    out.slices.append(Slice(sname, int(sx), int(sy), int(sw), int(sh), int(frame)))
+                    # only the first key is needed for a still sheet
+                    break
             elif ctype == CHUNK_CEL:
                 layer, x, y, _op, ctt, _z = struct.unpack_from("<HhhBHh", body, 0)
                 p = 16
@@ -191,6 +217,22 @@ def read(path) -> AseFile:
         tiles = _tiles_from_raw(raw, ntiles, th, tw, out.palette)
         out.tilesets[tsid] = Tileset(tsid, tw, th, tiles, name)
     return out
+
+
+def place_tilemap(ase: AseFile, name: Optional[str] = None) -> np.ndarray:
+    """Full-canvas tile-id grid. Accounts for a cel's pixel origin (Aseprite may crop)."""
+    cel, lay, ts = ase.tilemap(name)
+    tw, th = ts.tile_w, ts.tile_h
+    H, W = ase.height // th, ase.width // tw
+    ids = np.zeros((H, W), np.int64)
+    if cel.ids is None:
+        return ids
+    ox, oy = cel.x // tw, cel.y // th
+    ch, cw = cel.ids.shape
+    y0, x0 = max(0, oy), max(0, ox)
+    y1, x1 = min(H, oy + ch), min(W, ox + cw)
+    ids[y0:y1, x0:x1] = cel.ids[y0 - oy: y1 - oy, x0 - ox: x1 - ox]
+    return ids
 
 
 def tilemap_grid(ase: AseFile, name: Optional[str] = None) -> np.ndarray:

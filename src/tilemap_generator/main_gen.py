@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from tilemap_generator.ase_tilemap import AseFile
+from tilemap_generator.ase_tilemap import AseFile, read, place_tilemap, Slice
 from tilemap_generator import main_autotile as at
 
 DEFAULT_SIZE = (56, 40)  # tiles (W, H)
@@ -464,14 +464,35 @@ def _tileset_chunk(ts) -> bytes:
     return struct.pack("<IH", 6 + len(body), 0x2023) + body
 
 
-def _layer_chunk(name: str, tileset_id: int) -> bytes:
+def _layer_chunk(name: str, tileset_id: int = 0, flags: int = 3, typ: int = 2) -> bytes:
     # WORD flags, type, child, default_w, default_h, blend; BYTE opacity; BYTE[3] reserved
-    flags, typ, child, blend, opacity = 3, 2, 0, 0, 255
+    # flags: 1=visible, 2=editable. typ: 0=image, 2=tilemap.
+    child, blend, opacity = 0, 0, 255
     body = struct.pack("<HHHHHHB", flags, typ, child, 0, 0, blend, opacity)
     body += b"\x00\x00\x00"
     body += _string(name)
-    body += struct.pack("<I", int(tileset_id))
+    if typ == 2:
+        body += struct.pack("<I", int(tileset_id))
     return struct.pack("<IH", 6 + len(body), 0x2004) + body
+
+
+def _image_cel_chunk(layer: int, image: np.ndarray, px: int = 0, py: int = 0) -> bytes:
+    h, w = image.shape[:2]
+    raw = np.ascontiguousarray(image.astype(np.uint8)).tobytes()
+    comp = zlib.compress(raw, 9)
+    body = struct.pack("<HhhBHh", layer, int(px), int(py), 255, 2, 0)
+    body += b"\x00" * 5
+    body += struct.pack("<HH", w, h)
+    body += comp
+    return struct.pack("<IH", 6 + len(body), 0x2005) + body
+
+
+def _slice_chunk(name: str, x: int, y: int, w: int, h: int) -> bytes:
+    # 1 key from frame 0; no 9-patch / pivot
+    body = struct.pack("<III", 1, 0, 0)
+    body += _string(name)
+    body += struct.pack("<IiiII", 0, int(x), int(y), int(w), int(h))
+    return struct.pack("<IH", 6 + len(body), 0x2022) + body
 
 
 def _cel_chunk(layer: int, ids: np.ndarray, px: int, py: int) -> bytes:
@@ -513,6 +534,217 @@ def write_ase(path: Path, ase: AseFile, tiles1: np.ndarray, tiles2: np.ndarray) 
     struct.pack_into("<I", header, 14, 1)  # flags: layer opacity
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(bytes(header) + frame)
+
+
+# --- contact-sheet pack / split --------------------------------------------
+
+# Layout matches the round contact sheet: 6 columns, rank order, left-to-right
+# then top-to-bottom. A few empty tiles between maps, plus a short label band
+# above each map (image layer only; slices cover just the map cells).
+SHEET_COLS = 6
+SHEET_GAP = 4
+SHEET_LABEL = 3
+SHEET_MARGIN = 4
+
+
+def _sheet_font(size: int = 14):
+    for p in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/Supplemental/Courier New.ttf",
+    ):
+        if Path(p).is_file():
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _ranked_seeds(round_dir: Path) -> List[dict]:
+    scores = Path(round_dir) / "scores.json"
+    if not scores.is_file():
+        raise FileNotFoundError("scores.json not found in {}".format(round_dir))
+    rows = json.loads(scores.read_text())
+    rows = sorted(rows, key=lambda m: int(m.get("rank", 10**9)))
+    if not rows:
+        raise ValueError("scores.json has no maps")
+    return rows
+
+
+def sheet_layout(n: int, map_w: int, map_h: int, cols: int = SHEET_COLS,
+                 gap: int = SHEET_GAP, label: int = SHEET_LABEL,
+                 margin: int = SHEET_MARGIN):
+    """Return (canvas_w, canvas_h, cells) in tiles. cells: list of dicts with row,col,x,y."""
+    cols = max(1, int(cols))
+    rows = (n + cols - 1) // cols
+    stride_x = map_w + gap
+    stride_y = label + map_h + gap
+    canvas_w = margin + cols * map_w + (cols - 1) * gap + margin
+    canvas_h = margin + rows * (label + map_h) + (rows - 1) * gap + margin
+    cells = []
+    for i in range(n):
+        r, c = divmod(i, cols)
+        x = margin + c * stride_x
+        y = margin + r * stride_y + label
+        cells.append({"i": i, "row": r, "col": c, "x": x, "y": y,
+                      "label_y": y - label})
+    return canvas_w, canvas_h, cells
+
+
+def pack_sheet(round_dir: Path, out: Path, cols: int = SHEET_COLS,
+               gap: int = SHEET_GAP) -> dict:
+    """Build one editable tilemap .aseprite with every map in contact-sheet order."""
+    round_dir = Path(round_dir)
+    rows = _ranked_seeds(round_dir)
+    srcs = []
+    for m in rows:
+        seed = int(m["seed"])
+        p = round_dir / "seed{}.aseprite".format(seed)
+        if not p.is_file():
+            raise FileNotFoundError(p)
+        srcs.append((m, p, read(p)))
+    ase0 = srcs[0][2]
+    tw, th = ase0.tilesets[0].tile_w, ase0.tilesets[0].tile_h
+    map_h, map_w = srcs[0][2].cels[0].ids.shape
+    # all maps in a round share one canvas / tileset
+    for m, p, ase in srcs:
+        if ase.tilesets[0].tiles.shape != ase0.tilesets[0].tiles.shape:
+            raise ValueError("{} L1 tileset does not match the first map".format(p.name))
+        if ase.tilesets[1].tiles.shape != ase0.tilesets[1].tiles.shape:
+            raise ValueError("{} L2 tileset does not match the first map".format(p.name))
+        mh, mw = ase.cels[0].ids.shape
+        if (mh, mw) != (map_h, map_w):
+            raise ValueError("{} is {}x{} tiles, expected {}x{}".format(p.name, mw, mh, map_w, map_h))
+    canvas_w, canvas_h, cells = sheet_layout(len(srcs), map_w, map_h, cols, gap)
+    l1 = np.zeros((canvas_h, canvas_w), np.int64)
+    l2 = np.zeros((canvas_h, canvas_w), np.int64)
+    for cell, (m, p, ase) in zip(cells, srcs):
+        a1 = place_tilemap(ase, "Layer 1")
+        a2 = place_tilemap(ase, "Layer 2")
+        y, x = cell["y"], cell["x"]
+        l1[y:y + map_h, x:x + map_w] = a1
+        l2[y:y + map_h, x:x + map_w] = a2
+
+    # hidden label layer (pixels, not tiles) — rank + seed in the band above each map
+    labels = np.zeros((canvas_h * th, canvas_w * tw, 4), np.uint8)
+    im = Image.fromarray(labels)
+    d = ImageDraw.Draw(im)
+    font = _sheet_font(16)
+    font_s = _sheet_font(12)
+    for cell, (m, p, ase) in zip(cells, srcs):
+        text = "#{}  seed{}".format(m.get("rank", cell["i"] + 1), m["seed"])
+        px = cell["x"] * tw + 4
+        py = cell["label_y"] * th + 4
+        # dark outline for readability if the layer is un-hidden over grass
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
+            d.text((px + dx, py + dy), text, font=font, fill=(20, 20, 20, 255))
+        d.text((px, py), text, font=font, fill=(255, 230, 120, 255))
+    labels = np.array(im)
+
+    chunks = b""
+    chunks += _tileset_chunk(ase0.tilesets[0])
+    chunks += _tileset_chunk(ase0.tilesets[1])
+    chunks += _layer_chunk("Layer 1", 0, flags=3, typ=2)
+    chunks += _layer_chunk("Layer 2", 1, flags=3, typ=2)
+    # hidden by default, not editable, so it does not pollute tile edits
+    chunks += _layer_chunk("labels", 0, flags=0, typ=0)
+    chunks += _cel_chunk(0, l1, 0, 0)
+    chunks += _cel_chunk(1, l2, 0, 0)
+    chunks += _image_cel_chunk(2, labels, 0, 0)
+    slices = []
+    for cell, (m, p, ase) in zip(cells, srcs):
+        name = "seed{}".format(int(m["seed"]))
+        sx, sy = cell["x"] * tw, cell["y"] * th
+        sw, sh = map_w * tw, map_h * th
+        chunks += _slice_chunk(name, sx, sy, sw, sh)
+        slices.append({"name": name, "seed": int(m["seed"]), "rank": m.get("rank"),
+                       "x": sx, "y": sy, "w": sw, "h": sh,
+                       "tx": cell["x"], "ty": cell["y"]})
+    nchunks = 2 + 3 + 3 + len(slices)
+    width, height = canvas_w * tw, canvas_h * th
+    frame = struct.pack("<IHHHHI", 16 + len(chunks), 0xF1FA, nchunks, 100, 0, nchunks) + chunks
+    header = bytearray(128)
+    struct.pack_into("<I", header, 0, 128 + len(frame))
+    struct.pack_into("<HHHHH", header, 4, 0xA5E0, 1, width, height, 32)
+    struct.pack_into("<I", header, 14, 1)  # flags: layer opacity
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(bytes(header) + frame)
+    meta = {
+        "file": str(out),
+        "cols": cols, "gap": gap, "label_tiles": SHEET_LABEL, "margin": SHEET_MARGIN,
+        "map_tiles": [map_w, map_h],
+        "canvas_tiles": [canvas_w, canvas_h],
+        "canvas_px": [width, height],
+        "slices": slices,
+        "order": [{"rank": m.get("rank"), "seed": int(m["seed"])} for m, _, _ in srcs],
+    }
+    out.with_suffix(".layout.json").write_text(json.dumps(meta, indent=1))
+    return meta
+
+
+def split_sheet(src: Path, out_dir: Path, scores: Optional[Path] = None) -> List[Path]:
+    """Split an edited packed sheet back into per-seed .aseprite files via slices.
+
+    Writes new files only (seedXXXX.aseprite under out_dir). Never overwrites
+    the packed sheet or the original per-seed files in the round folder.
+    """
+    src = Path(src)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # refuse to write into a directory that already holds the packed file or
+    # the original seedXXXX.aseprite siblings — caller should use .../fixed/
+    if src.parent.resolve() == out_dir.resolve():
+        raise ValueError("refuse to write split files into {}; use a subfolder such as fixed/".format(out_dir))
+    ase = read(src)
+    tw, th = ase.tilesets[0].tile_w, ase.tilesets[0].tile_h
+    grid1 = place_tilemap(ase, "Layer 1")
+    grid2 = place_tilemap(ase, "Layer 2")
+    slices = [s for s in ase.slices if s.name.startswith("seed") and s.w > 0 and s.h > 0]
+    if not slices:
+        # fallback: rebuild the grid from scores.json + the same layout
+        layout_p = src.with_suffix(".layout.json")
+        if scores is None and layout_p.is_file():
+            meta = json.loads(layout_p.read_text())
+            slices = [Slice(s["name"], s["x"], s["y"], s["w"], s["h"]) for s in meta["slices"]]
+        else:
+            raise ValueError("no slices named seedXXXX in {} (and no .layout.json fallback)".format(src))
+    written = []
+    used_names = set()
+    for sl in slices:
+        name = sl.name
+        # "seed4006" or "seed4006 #1"
+        token = name.split()[0]
+        if not token.startswith("seed"):
+            continue
+        if token in used_names:
+            continue
+        used_names.add(token)
+        tx, ty = sl.x // tw, sl.y // th
+        mw, mh = sl.w // tw, sl.h // th
+        if mw <= 0 or mh <= 0:
+            continue
+        l1 = np.zeros((mh, mw), np.int64)
+        l2 = np.zeros((mh, mw), np.int64)
+        y0, x0 = max(0, ty), max(0, tx)
+        y1, x1 = min(grid1.shape[0], ty + mh), min(grid1.shape[1], tx + mw)
+        l1[: y1 - y0, : x1 - x0] = grid1[y0:y1, x0:x1]
+        l2[: y1 - y0, : x1 - x0] = grid2[y0:y1, x0:x1]
+        dest = out_dir / "{}.aseprite".format(token)
+        if dest.exists():
+            # never clobber a previous split; write a sidecar-style new name
+            n = 2
+            while True:
+                alt = out_dir / "{}-{}.aseprite".format(token, n)
+                if not alt.exists():
+                    dest = alt
+                    break
+                n += 1
+        write_ase(dest, ase, l1, l2)
+        written.append(dest)
+    return written
 
 
 # --- evolve -----------------------------------------------------------------
@@ -664,6 +896,17 @@ def main(argv=None) -> int:
     pp.add_argument("--out-l2", type=Path, default=Path("/workspace/mappie/main_parts_l2.png"))
     pl = sub.add_parser("learn", help="(re)learn autotile rules from the main tileset")
     pl.add_argument("--root", type=Path, default=None)
+    pk = sub.add_parser("pack-sheet", help="pack a round of maps into one editable .aseprite grid")
+    pk.add_argument("--round-dir", type=Path, required=True,
+                    help="folder with seedXXXX.aseprite and scores.json")
+    pk.add_argument("--out", type=Path, required=True)
+    pk.add_argument("--cols", type=int, default=SHEET_COLS)
+    pk.add_argument("--gap", type=int, default=SHEET_GAP)
+    ps = sub.add_parser("split-sheet", help="split an edited packed sheet back into per-seed files")
+    ps.add_argument("--in", dest="src", type=Path, required=True)
+    ps.add_argument("--out", type=Path, required=True,
+                    help="output folder for seedXXXX.aseprite (e.g. round4/fixed)")
+    ps.add_argument("--scores", type=Path, default=None)
     args = p.parse_args(argv)
     if args.cmd == "parts-preview":
         from tilemap_generator import main_parts as mp
@@ -672,6 +915,17 @@ def main(argv=None) -> int:
             argv += ["--root", str(args.root)]
         argv += ["--out-l1", str(args.out_l1), "--out-l2", str(args.out_l2)]
         return mp.main(argv)
+    if args.cmd == "pack-sheet":
+        meta = pack_sheet(args.round_dir, args.out, cols=args.cols, gap=args.gap)
+        print("wrote {}  {} maps  canvas {}x{} px".format(
+            args.out, len(meta["slices"]), meta["canvas_px"][0], meta["canvas_px"][1]))
+        return 0
+    if args.cmd == "split-sheet":
+        written = split_sheet(args.src, args.out, scores=args.scores)
+        print("wrote {} files to {}".format(len(written), args.out))
+        for pth in written:
+            print("  {}".format(pth))
+        return 0
     if args.cmd == "learn":
         ase = at.load_ase(args.root)
         for level in ("l1", "l2"):
