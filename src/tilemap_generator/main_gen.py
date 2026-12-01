@@ -1,0 +1,681 @@
+"""Procedural L1 plateau + L2 caps using the 2026-11-30 main tileset.
+
+Masks stay in the size/shape family of his painted examples (octagon / L / U /
+rect with 45-degree cuts, thick enough, no 1-wide necks) so autotile roles
+exist in the file. Caps sit on the plateau with margin >= 2. Evolve writes a
+review round with per-layer approvals.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+import struct
+import zlib
+from collections import Counter
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from tilemap_generator.ase_tilemap import AseFile
+from tilemap_generator import main_autotile as at
+
+DEFAULT_SIZE = (56, 40)  # tiles (W, H)
+GRASS = (65, 111, 56, 255)
+L2_CAP_COUNT = ((1, 0.55), (2, 0.35), (3, 0.10))
+L2_CAP_GAP = 3
+EDGE_MARGIN = 2
+
+
+def _root(root=None) -> Path:
+    return at._root(root)
+
+
+# --- masks ------------------------------------------------------------------
+
+def _keep_largest(m: np.ndarray) -> np.ndarray:
+    H, W = m.shape
+    seen = np.zeros_like(m, dtype=bool)
+    best = None
+    for y in range(H):
+        for x in range(W):
+            if not m[y, x] or seen[y, x]:
+                continue
+            st = [(y, x)]
+            cells = []
+            seen[y, x] = True
+            while st:
+                cy, cx = st.pop()
+                cells.append((cy, cx))
+                for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+                    ny, nx = cy + dy, cx + dx
+                    if 0 <= ny < H and 0 <= nx < W and m[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        st.append((ny, nx))
+            if best is None or len(cells) > len(best):
+                best = cells
+    out = np.zeros_like(m)
+    if best:
+        for y, x in best:
+            out[y, x] = True
+    return out
+
+
+def _dilate(m: np.ndarray, r: int) -> np.ndarray:
+    if r <= 0:
+        return np.asarray(m, dtype=bool).copy()
+    out = np.asarray(m, dtype=bool).copy()
+    ys, xs = np.where(m)
+    H, W = m.shape
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        out[max(0, y - r): min(H, y + r + 1), max(0, x - r): min(W, x + r + 1)] = True
+    return out
+
+
+def _erode(m: np.ndarray, r: int) -> np.ndarray:
+    if r <= 0:
+        return np.asarray(m, dtype=bool).copy()
+    return ~_dilate(~np.asarray(m, dtype=bool), r) & np.asarray(m, dtype=bool)
+
+
+def _min_width(F: np.ndarray) -> int:
+    mw = 10 ** 9
+    for arr in (F, F.T):
+        for row in arr:
+            if not row.any():
+                continue
+            n = 0
+            for v in list(row) + [False]:
+                if v:
+                    n += 1
+                elif n:
+                    mw = min(mw, n)
+                    n = 0
+    return 0 if mw == 10 ** 9 else int(mw)
+
+
+def _trim_thin(m: np.ndarray, min_w: int = 2) -> np.ndarray:
+    """Drop 1-neighbour juts and fill 3-neighbour notches; keep one piece."""
+    out = np.asarray(m, dtype=bool).copy()
+    h, w = out.shape
+    for _ in range(16):
+        changed = 0
+        rem = []
+        ys, xs = np.where(out)
+        for y, x in zip(ys.tolist(), xs.tolist()):
+            n = 0
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                yy, xx = y + dy, x + dx
+                if 0 <= yy < h and 0 <= xx < w and out[yy, xx]:
+                    n += 1
+            if n <= 1:
+                rem.append((y, x))
+        for y, x in rem:
+            out[y, x] = False
+        changed += len(rem)
+        add = []
+        ys, xs = np.where(~out)
+        for y, x in zip(ys.tolist(), xs.tolist()):
+            n = 0
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                yy, xx = y + dy, x + dx
+                if 0 <= yy < h and 0 <= xx < w and out[yy, xx]:
+                    n += 1
+            if n >= 3:
+                add.append((y, x))
+        for y, x in add:
+            out[y, x] = True
+        changed += len(add)
+        if not changed:
+            break
+    return _keep_largest(at.fill_holes(out))
+
+
+def _shape(rng: random.Random, w: int, h: int, kind: str) -> np.ndarray:
+    m = np.zeros((h, w), dtype=bool)
+    if kind == "rect":
+        m[:, :] = True
+    elif kind == "L":
+        cw = max(5, int(w * rng.uniform(0.4, 0.6)))
+        ch = max(5, int(h * rng.uniform(0.4, 0.6)))
+        m[:, :cw] = True
+        m[h - ch:, :] = True
+        if rng.random() < 0.5:
+            m = m[:, ::-1]
+    elif kind == "U":
+        m[:, :] = True
+        nw = max(3, int(w * rng.uniform(0.25, 0.4)))
+        nh = max(3, int(h * rng.uniform(0.2, 0.35)))
+        x0 = (w - nw) // 2
+        m[:nh, x0: x0 + nw] = False
+    else:  # octagon, 45-degree cuts
+        m[:, :] = True
+        c = int(rng.randint(2, max(2, min(w, h) // 3)))
+        for k in range(c):
+            m[k, : c - k] = False
+            m[k, w - c + k:] = False
+            m[h - 1 - k, : c - k] = False
+            m[h - 1 - k, w - c + k:] = False
+    return m
+
+
+
+def _octagon_face(w: int, h: int, face: int) -> np.ndarray:
+    """Octagon whose cardinal faces are `face` tiles (45-degree cuts)."""
+    face = max(2, min(face, w - 4, h - 4))
+    # top/bottom face length = w - 2*cut  => cut = (w - face) // 2
+    cut_w = max(2, (w - face) // 2)
+    cut_h = max(2, (h - face) // 2)
+    # use the same cut for a regular 45-degree look, limited by both axes
+    c = min(cut_w, cut_h)
+    m = np.ones((h, w), dtype=bool)
+    for k in range(c):
+        m[k, : c - k] = False
+        m[k, w - c + k:] = False
+        m[h - 1 - k, : c - k] = False
+        m[h - 1 - k, w - c + k:] = False
+    return m
+
+
+def _place(mask: np.ndarray, W: int, H: int, rng: random.Random, margin: int = EDGE_MARGIN) -> Optional[np.ndarray]:
+    h, w = mask.shape
+    if w > W - 2 * margin or h > H - 2 * margin:
+        return None
+    x = rng.randint(margin, W - w - margin)
+    y = rng.randint(margin, H - h - margin)
+    full = np.zeros((H, W), dtype=bool)
+    full[y: y + h, x: x + w] = mask
+    return _keep_largest(full)
+
+
+def library_masks(ase, level: str, min_cells: int = 40) -> List[np.ndarray]:
+    """Solid footprints from his substantial painted components (legal shapes)."""
+    info = at.LAYER_INFO[level]
+    cel, _lay, _ts = ase.tilemap(info["layer"])
+    out = []
+    for g in at.components(cel.ids):
+        F = at.fill_holes(g != 0)
+        if int(F.sum()) < min_cells or min(F.shape) < 6:
+            continue
+        # allow a 2-wide waist on otherwise large mounds (his 10x13 plus-hole fill)
+        if _min_width(F) < (2 if int(F.sum()) >= 70 else 3):
+            continue
+        h, w = F.shape
+        if max(h, w) / max(1, min(h, w)) > 2.2:
+            continue  # skip long thin side-wall demos
+        if w > 16 or h > 18:
+            continue
+        # drop huge exploded L2 rings (holes bigger than the ring)
+        painted = int((g != 0).sum())
+        if int(F.sum()) - painted > painted * 0.5:
+            continue
+        out.append(F)
+        out.append(F[:, ::-1])  # horizontal flip only (south face stays south)
+    return out
+
+
+def make_l1_mask(rng: random.Random, W: int, H: int, templates: Optional[List[np.ndarray]] = None) -> Tuple[np.ndarray, str]:
+    """Modest octagon / library silhouette, short cardinal faces like his 10x10 and 10x13 mounds."""
+    tries = []
+    if templates:
+        tmpl = templates[rng.randrange(len(templates))].copy()
+        placed = _place(tmpl, W, H, rng)
+        if placed is not None:
+            tries.append((placed, "lib{}x{}".format(tmpl.shape[1], tmpl.shape[0])))
+    # procedural octagon with face length 2 (his run_n is 2) and width close to 10-14
+    for _ in range(8):
+        w = int(rng.choice((10, 11, 12, 13, 14)))
+        h = int(rng.choice((10, 11, 12, 13, 14, 15, 16)))
+        face = 2
+        raw = _trim_thin(_octagon_face(w, h, face), 2)
+        if int(raw.sum()) < 40 or _min_width(raw) < 2:
+            continue
+        placed = _place(raw, W, H, rng)
+        if placed is not None:
+            tries.append((placed, "octagon{}x{}f{}".format(w, h, face)))
+            break
+    if tries:
+        return tries[rng.randrange(len(tries))] if templates and rng.random() < 0.45 and len(tries) > 1 else tries[0]
+    # last resort: 10x12 octagon centered
+    raw = _trim_thin(_octagon_face(10, 12, 2), 2)
+    full = np.zeros((H, W), dtype=bool)
+    y, x = (H - 12) // 2, (W - 10) // 2
+    full[y: y + raw.shape[0], x: x + raw.shape[1]] = raw
+    return _keep_largest(full), "octagon10x12f2"
+
+
+def make_cap_masks(l1: np.ndarray, rng: random.Random, templates: Optional[List[np.ndarray]] = None) -> Tuple[np.ndarray, List[str]]:
+    r = rng.random()
+    acc, want = 0.0, 1
+    for n, pr in L2_CAP_COUNT:
+        acc += pr
+        if r <= acc:
+            want = n
+            break
+    H, W = l1.shape
+    # try margin 2 first, then 1 so a cap can still sit on a modest plateau
+    out = np.zeros((H, W), dtype=bool)
+    shapes: List[str] = []
+    for _i in range(want):
+        placed = False
+        for margin in (2, 1):
+            interior = _erode(at.fill_holes(l1), margin)
+            if not interior.any():
+                continue
+            cands: List[Tuple[np.ndarray, str]] = []
+            if templates:
+                t = templates[rng.randrange(len(templates))]
+                # shrink very large library caps so they can sit on L1
+                cap = t
+                if cap.shape[0] > 14 or cap.shape[1] > 12:
+                    # skip oversized library pieces
+                    cap = None
+                if cap is not None:
+                    cands.append((cap, "lib{}x{}".format(cap.shape[1], cap.shape[0])))
+            for _ in range(6):
+                w = int(rng.choice((8, 9, 10, 11)))
+                h = int(rng.choice((8, 9, 10, 11, 12)))
+                raw = _trim_thin(_octagon_face(w, h, 2), 2)
+                if int(raw.sum()) >= 24 and _min_width(raw) >= 2:
+                    cands.append((raw, "octagon{}x{}".format(w, h)))
+            rng.shuffle(cands)
+            free = interior & ~_dilate(out, L2_CAP_GAP)
+            for cap, label in cands:
+                ch, cw = cap.shape
+                places = []
+                for y in range(0, H - ch + 1):
+                    for x in range(0, W - cw + 1):
+                        if y + ch <= H and x + cw <= W and np.all(free[y: y + ch, x: x + cw][cap]):
+                            places.append((y, x))
+                if not places:
+                    continue
+                y, x = places[rng.randrange(len(places))]
+                full = np.zeros((H, W), dtype=bool)
+                full[y: y + ch, x: x + cw] = cap
+                full = _keep_largest(at.fill_holes(full)) & interior
+                if int(full.sum()) < 24:
+                    continue
+                out |= full
+                shapes.append(label)
+                placed = True
+                break
+            if placed:
+                break
+        if not placed:
+            break
+    return out, shapes
+
+
+def generate(seed: int, size: Tuple[int, int] = DEFAULT_SIZE, root=None,
+             rules_l1=None, rules_l2=None, ase: Optional[AseFile] = None,
+             templates=None) -> dict:
+    rng = random.Random(int(seed))
+    W, H = int(size[0]), int(size[1])
+    t1 = (templates or {}).get("l1")
+    t2 = (templates or {}).get("l2")
+    best = None
+    for attempt in range(24):
+        # independent sub-rng so the seed still labels the map
+        sub = random.Random(int(seed) * 1009 + attempt * 17)
+        # first tries are procedural so maps are not all the same library silhouette
+        use_t1 = t1 if attempt >= 6 else None
+        use_t2 = t2 if attempt >= 4 else None
+        l1_mask, l1_shape = make_l1_mask(sub, W, H, use_t1)
+        l2_mask, l2_shapes = make_cap_masks(l1_mask, sub, use_t2)
+        l2_mask &= at.fill_holes(l1_mask)
+        tiles1, st1, gaps1 = at.autotile(l1_mask, rules_l1)
+        if l2_mask.any():
+            tiles2, st2, gaps2 = at.autotile(l2_mask, rules_l2)
+        else:
+            tiles2, st2, gaps2 = np.zeros((H, W), np.int32), {"red": 0}, []
+        red1 = int(st1.get("red", 0))
+        red2 = int(st2.get("red", 0))
+        hard = (red1 > 0) or (red2 > 0) or (not l1_mask.any()) or (not l2_mask.any())
+        cand = (hard, red1 + red2, int(not l2_mask.any()), l1_mask, l1_shape, l2_mask, l2_shapes, tiles1, st1, gaps1, tiles2, st2, gaps2)
+        if best is None or cand[:3] < best[:3]:
+            best = cand
+        if not hard:
+            break
+    hard, _red, _empty, l1_mask, l1_shape, l2_mask, l2_shapes, tiles1, st1, gaps1, tiles2, st2, gaps2 = best
+    red1 = int(st1.get("red", 0))
+    red2 = int(st2.get("red", 0))
+    viol1 = at.validate_runs(tiles1, rules_l1.get("run_rules") or {})
+    viol2 = at.validate_runs(tiles2, rules_l2.get("run_rules") or {}) if l2_mask.any() else []
+    hard = (red1 > 0) or (red2 > 0) or (not l1_mask.any()) or (not l2_mask.any())
+    # score: lower is better
+    score = (
+        1000 * (red1 + red2)
+        + 20 * len(viol1)
+        + 20 * len(viol2)
+        + (0 if l2_mask.any() else 200)
+        - 0.02 * int(l1_mask.sum())
+        - 0.05 * int(l2_mask.sum())
+        - 8 * len(l2_shapes)
+    )
+    n_caps = 0
+    if l2_mask.any():
+        # 8-connected cap count
+        n_caps = len(at.components(l2_mask.astype(np.int64)))
+    return {
+        "seed": int(seed),
+        "l1": tiles1,
+        "l2": tiles2,
+        "l1_mask": l1_mask,
+        "l2_mask": l2_mask,
+        "l1_shape": l1_shape,
+        "l2_shapes": l2_shapes,
+        "l1_cells": int(l1_mask.sum()),
+        "l2_cells": int(l2_mask.sum()),
+        "l2_caps": n_caps,
+        "red_l1": red1,
+        "red_l2": red2,
+        "red": red1 + red2,
+        "run_violations": len(viol1) + len(viol2),
+        "viol_l1": viol1,
+        "viol_l2": viol2,
+        "stats_l1": st1,
+        "stats_l2": st2,
+        "hard_fail": bool(hard),
+        "score": round(float(score), 3),
+    }
+
+
+# --- render / ase -----------------------------------------------------------
+
+def grass_bg(h: int, w: int) -> np.ndarray:
+    img = np.empty((h, w, 4), np.uint8)
+    img[:, :] = GRASS
+    return img
+
+
+def blit_tile(dst: np.ndarray, tile: np.ndarray, y: int, x: int) -> None:
+    th, tw = tile.shape[:2]
+    a = tile[:, :, 3:4].astype(np.float32) / 255.0
+    patch = dst[y: y + th, x: x + tw]
+    patch[:, :, :3] = (patch[:, :, :3].astype(np.float32) * (1 - a) + tile[:, :, :3].astype(np.float32) * a).astype(np.uint8)
+    patch[:, :, 3] = 255
+
+
+def render_layers(ase: AseFile, tiles1: np.ndarray, tiles2: np.ndarray,
+                  scale: int = 2, mark_red: bool = True) -> Image.Image:
+    ts1 = ase.tilesets[0]
+    ts2 = ase.tilesets[1]
+    th, tw = ts1.tile_h, ts1.tile_w
+    H, W = tiles1.shape
+    img = grass_bg(H * th, W * tw)
+    # red = mask cell with tile 0 (failed autotile)
+    for r in range(H):
+        for c in range(W):
+            t = int(tiles1[r, c])
+            if t:
+                blit_tile(img, ts1.tiles[t], r * th, c * tw)
+    for r in range(H):
+        for c in range(W):
+            t = int(tiles2[r, c])
+            if t:
+                blit_tile(img, ts2.tiles[t], r * th, c * tw)
+    if mark_red:
+        red = (220, 32, 32, 180)
+        for r in range(H):
+            for c in range(W):
+                # a mask cell that stayed 0 is already grass; we don't have masks here.
+                pass
+    if scale != 1:
+        img = np.repeat(np.repeat(img, scale, 0), scale, 1)
+    return Image.fromarray(img)
+
+
+def render_with_red(ase: AseFile, gen: dict, scale: int = 2) -> Image.Image:
+    im = render_layers(ase, gen["l1"], gen["l2"], scale=scale)
+    # outline red cells on either layer (mask True, tile 0)
+    if scale < 1:
+        return im
+    th = ase.tilesets[0].tile_h * scale
+    tw = ase.tilesets[0].tile_w * scale
+    d = ImageDraw.Draw(im)
+    for name in ("l1", "l2"):
+        mask = gen[name + "_mask"]
+        tiles = gen[name]
+        ys, xs = np.where(mask & (tiles == 0))
+        for y, x in zip(ys.tolist(), xs.tolist()):
+            x0, y0 = x * tw, y * th
+            d.rectangle([x0, y0, x0 + tw - 1, y0 + th - 1], outline=(220, 32, 32, 255))
+    return im
+
+
+def _string(s: str) -> bytes:
+    b = s.encode("utf-8")
+    return struct.pack("<H", len(b)) + b
+
+
+def _tileset_chunk(ts) -> bytes:
+    raw = np.ascontiguousarray(ts.tiles).tobytes()
+    comp = zlib.compress(raw, 9)
+    flags = 2 | 4  # tiles included, tile 0 is empty
+    body = struct.pack("<III", int(ts.id), flags, int(ts.tiles.shape[0]))
+    body += struct.pack("<HH", int(ts.tile_w), int(ts.tile_h))
+    body += struct.pack("<h", 1)  # base index
+    body += b"\x00" * 14
+    body += _string(ts.name or "tileset {}".format(ts.id))
+    body += struct.pack("<I", len(comp)) + comp
+    return struct.pack("<IH", 6 + len(body), 0x2023) + body
+
+
+def _layer_chunk(name: str, tileset_id: int) -> bytes:
+    # WORD flags, type, child, default_w, default_h, blend; BYTE opacity; BYTE[3] reserved
+    flags, typ, child, blend, opacity = 3, 2, 0, 0, 255
+    body = struct.pack("<HHHHHHB", flags, typ, child, 0, 0, blend, opacity)
+    body += b"\x00\x00\x00"
+    body += _string(name)
+    body += struct.pack("<I", int(tileset_id))
+    return struct.pack("<IH", 6 + len(body), 0x2004) + body
+
+
+def _cel_chunk(layer: int, ids: np.ndarray, px: int, py: int) -> bytes:
+    ch, cw = ids.shape
+    cells = np.ascontiguousarray(ids.astype(np.uint32))
+    comp = zlib.compress(cells.tobytes(), 9)
+    # cel header: layer, x, y, opacity, type=3, z
+    body = struct.pack("<HhhBHh", layer, int(px), int(py), 255, 3, 0)
+    # pad to offset 16 (already 2+2+2+1+2+2=11, plus 5 reserved)
+    body += b"\x00" * 5
+    id_mask, xf, yf, df = 0x1FFFFFFF, 0x20000000, 0x40000000, 0x80000000
+    body += struct.pack("<HHH", cw, ch, 32)
+    body += struct.pack("<IIII", id_mask, xf, yf, df)
+    body += b"\x00" * 10
+    body += comp
+    return struct.pack("<IH", 6 + len(body), 0x2005) + body
+
+
+def write_ase(path: Path, ase: AseFile, tiles1: np.ndarray, tiles2: np.ndarray) -> None:
+    """Write a two-layer tilemap .aseprite using his embedded tilesets (no new art)."""
+    ts1, ts2 = ase.tilesets[0], ase.tilesets[1]
+    tw, th = ts1.tile_w, ts1.tile_h
+    H, W = tiles1.shape
+    width, height = W * tw, H * th
+    chunks = b""
+    # color profile-less; 32-bit rgba
+    chunks += _tileset_chunk(ts1)
+    chunks += _tileset_chunk(ts2)
+    chunks += _layer_chunk("Layer 1", 0)
+    chunks += _layer_chunk("Layer 2", 1)
+    chunks += _cel_chunk(0, tiles1, 0, 0)
+    chunks += _cel_chunk(1, tiles2, 0, 0)
+    # count chunks
+    nchunks = 6
+    frame = struct.pack("<IHHHHI", 16 + len(chunks), 0xF1FA, nchunks, 100, 0, nchunks) + chunks
+    header = bytearray(128)
+    struct.pack_into("<I", header, 0, 128 + len(frame))
+    struct.pack_into("<HHHHH", header, 4, 0xA5E0, 1, width, height, 32)
+    struct.pack_into("<I", header, 14, 1)  # flags: layer opacity
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(bytes(header) + frame)
+
+
+# --- evolve -----------------------------------------------------------------
+
+COLS = [
+    "rank", "seed", "score", "hard_fail", "red", "red_l1", "red_l2",
+    "l1_cells", "l2_cells", "l2_caps", "run_violations", "l1_shape", "l2_shapes",
+]
+
+
+def _contact_sheet(items: List[dict], out: Path) -> None:
+    ims = [(m, Image.open(m["png"]).convert("RGB")) for m in items if m.get("png") and Path(m["png"]).is_file()]
+    if not ims:
+        return
+    tw = 480
+    th = int(tw * ims[0][1].height / max(1, ims[0][1].width))
+    sheet = Image.new("RGB", (tw * len(ims), th + 44), (30, 30, 30))
+    d = ImageDraw.Draw(sheet)
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 12)
+    except Exception:
+        font = ImageFont.load_default()
+    for i, (m, im) in enumerate(ims):
+        sheet.paste(im.resize((tw, th), Image.Resampling.NEAREST), (i * tw, 44))
+        d.text((i * tw + 6, 4), "#{} seed {}  score {}".format(i + 1, m["seed"], m["score"]), fill=(255, 255, 255), font=font)
+        d.text(
+            (i * tw + 6, 20),
+            "L1 {} L2 {} caps {} red {} viol {}".format(
+                m["l1_cells"], m["l2_cells"], m["l2_caps"], m["red"], m["run_violations"]
+            ),
+            fill=(200, 200, 200),
+            font=font,
+        )
+    sheet.save(out)
+
+
+def _row(m: dict) -> dict:
+    return {
+        "rank": m.get("rank"),
+        "seed": m["seed"],
+        "score": m["score"],
+        "hard_fail": m["hard_fail"],
+        "red": m["red"],
+        "red_l1": m["red_l1"],
+        "red_l2": m["red_l2"],
+        "l1_cells": m["l1_cells"],
+        "l2_cells": m["l2_cells"],
+        "l2_caps": m["l2_caps"],
+        "run_violations": m["run_violations"],
+        "l1_shape": m["l1_shape"],
+        "l2_shapes": ",".join(m["l2_shapes"]) if isinstance(m["l2_shapes"], list) else m["l2_shapes"],
+    }
+
+
+def evolve(root, out_dir: Path, round_n: int = 1, n: int = 30, keep: int = 3,
+           width: int = DEFAULT_SIZE[0], height: int = DEFAULT_SIZE[1],
+           seed0: int = 1000) -> dict:
+    root = _root(root)
+    out_dir = Path(out_dir)
+    rdir = out_dir / "round{}".format(round_n)
+    rdir.mkdir(parents=True, exist_ok=True)
+    ase = at.load_ase(root)
+    r1 = at.load_rules("l1", root, ase)
+    r2 = at.load_rules("l2", root, ase)
+    templates = {"l1": library_masks(ase, "l1"), "l2": library_masks(ase, "l2", min_cells=50)}
+    gens = []
+    rows = []
+    for i in range(n):
+        seed = int(seed0) + i
+        g = generate(seed, (width, height), root, r1, r2, ase, templates)
+        gens.append(g)
+        rows.append({k: g[k] for k in (
+            "seed", "score", "hard_fail", "red", "red_l1", "red_l2",
+            "l1_cells", "l2_cells", "l2_caps", "run_violations", "l1_shape", "l2_shapes",
+        )})
+        print("seed {} score {} red {} viol {} l1 {} l2 {} caps {} fail {}".format(
+            seed, g["score"], g["red"], g["run_violations"], g["l1_cells"],
+            g["l2_cells"], g["l2_caps"], g["hard_fail"]), flush=True)
+    rows.sort(key=lambda m: (m["hard_fail"], m["score"], m["red"], m["run_violations"]))
+    for i, m in enumerate(rows):
+        m["rank"] = i + 1
+    # prefer 0-red maps for the top K
+    clean = [m for m in rows if not m["hard_fail"]]
+    top = clean[:keep] if len(clean) >= keep else (clean + [m for m in rows if m["hard_fail"]])[:keep]
+    by_seed = {g["seed"]: g for g in gens}
+    for m in top:
+        g = by_seed[m["seed"]]
+        ase_p = rdir / "seed{}.aseprite".format(m["seed"])
+        png_p = rdir / "seed{}.png".format(m["seed"])
+        write_ase(ase_p, ase, g["l1"], g["l2"])
+        render_with_red(ase, g, scale=2).save(png_p)
+        m["png"] = str(png_p)
+        m["aseprite"] = str(ase_p)
+    _contact_sheet(top, rdir / "contact_sheet.png")
+    with open(rdir / "scores.csv", "w", newline="") as f:
+        wr = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+        wr.writeheader()
+        wr.writerows(_row(m) for m in rows)
+    serial = []
+    for m in rows:
+        d = _row(m)
+        if "png" in m:
+            d["png"] = m["png"]
+            d["aseprite"] = m["aseprite"]
+        serial.append(d)
+    (rdir / "scores.json").write_text(json.dumps(serial, indent=1))
+    summary = {
+        "n": n,
+        "keep": keep,
+        "size": [width, height],
+        "zero_red": sum(1 for m in rows if m["red"] == 0),
+        "no_hard_fail": sum(1 for m in rows if not m["hard_fail"]),
+        "red_mean": round(float(np.mean([m["red"] for m in rows])), 2),
+        "top": [m["seed"] for m in top],
+        "l1_exact_keys": len(r1["exact"]),
+        "l2_exact_keys": len(r2["exact"]),
+        "unused_l1": r1["unused_nonempty_tiles"],
+        "unused_l2": r2["unused_nonempty_tiles"],
+    }
+    (rdir / "summary.json").write_text(json.dumps(summary, indent=1))
+    appr = rdir / "approvals.json"
+    if not appr.exists():
+        appr.write_text(json.dumps({
+            "how": "per-layer verdicts: set l1/l2 to approve or reject. "
+                   "next `mappie evolve` copies approved layers to assets/training/approved/",
+            "maps": {"seed{}".format(m["seed"]): {"l1": "pending", "l2": "pending"} for m in top},
+        }, indent=1))
+    print("wrote {}".format(rdir), flush=True)
+    return summary
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="mappie")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    pe = sub.add_parser("evolve", help="generate, score, keep top K for review")
+    pe.add_argument("--out", type=Path, default=Path.home() / "Desktop" / "mappie-eval-main")
+    pe.add_argument("--round", type=int, default=1)
+    pe.add_argument("--n", type=int, default=30)
+    pe.add_argument("--keep", type=int, default=3)
+    pe.add_argument("--width", type=int, default=DEFAULT_SIZE[0])
+    pe.add_argument("--height", type=int, default=DEFAULT_SIZE[1])
+    pe.add_argument("--seed0", type=int, default=1000)
+    pe.add_argument("--root", type=Path, default=None)
+    pl = sub.add_parser("learn", help="(re)learn autotile rules from the main tileset")
+    pl.add_argument("--root", type=Path, default=None)
+    args = p.parse_args(argv)
+    if args.cmd == "learn":
+        ase = at.load_ase(args.root)
+        for level in ("l1", "l2"):
+            rules = at.learn(level, args.root, ase)
+            cov = at.coverage_report(rules, ase, level)
+            print(json.dumps({k: cov[k] for k in (
+                "level", "painted", "match", "agree", "red", "red_frac",
+                "exact_keys", "unused_tiles", "interior_tiles",
+            )}, indent=1))
+            print("roles:", json.dumps(cov["roles"], indent=1))
+            print("run_rules:", json.dumps(cov["run_rules"], indent=1))
+        return 0
+    if args.cmd == "evolve":
+        evolve(args.root, args.out, args.round, args.n, args.keep, args.width, args.height, args.seed0)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

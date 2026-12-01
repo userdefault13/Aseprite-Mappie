@@ -12,6 +12,7 @@ authors = [{ name = "Aseprite-Mappie" }]
 license = { text = "MIT" }
 dependencies = [
     "Pillow>=9.0",
+    "numpy>=1.20",
 ]
 
 [project.scripts]
@@ -21,6 +22,7 @@ tilemap-aseprite = "tilemap_generator.aseprite_cli:main"
 tilemap-app = "tilemap_generator.app:main"
 tilemap-export = "tilemap_generator.export_cli:main"
 tilemap-district = "tilemap_generator.district_cli:main"
+mappie = "tilemap_generator.main_gen:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
