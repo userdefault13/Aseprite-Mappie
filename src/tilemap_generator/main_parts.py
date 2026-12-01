@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import base64
 import json
 import random
 import sys
@@ -261,6 +262,9 @@ class Catalog:
     walkable_l2: Tuple[int, int, int] = WALKABLE_L1
     inner_se: Optional[np.ndarray] = None  # 45° SE-facing inner (old #18)
     inner_sw: Optional[np.ndarray] = None  # 45° SW-facing inner (old #15)
+    l1_patches: List[dict] = field(default_factory=list)  # learned rewrite rules (round-4 fixes)
+    oct: Optional[dict] = None  # learned chamfered-cap grammar, ids already mapped to this tileset
+    learned_l2: Dict[int, int] = field(default_factory=dict)  # canonical new-tile id -> tileset id
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -341,6 +345,7 @@ def build_catalog(root=None) -> Catalog:
             break
     attach_fix_overrides(cat, root)
     attach_walkable_and_inners(cat)
+    attach_learned(cat)
     return cat
 
 
@@ -450,6 +455,117 @@ def attach_walkable_and_inners(cat: Catalog) -> None:
             sw = p.ids[:, -5:].copy() if p.w >= 5 else p.ids.copy()
     cat.inner_se = se
     cat.inner_sw = sw
+
+
+
+# ---------------------------------------------------------------------------
+# Round-4 hand fixes (mined by main_learn.py): L1 rewrite patches + octagon cap
+# ---------------------------------------------------------------------------
+
+LEARNED_NAME = "main_learned_r4.json"
+
+
+def attach_learned(cat: Catalog) -> None:
+    """Load the mined fixes; append his new L2 tiles pixel-exact (never edited)."""
+    path = Path(__file__).with_name(LEARNED_NAME)
+    if not path.exists():
+        return
+    d = json.loads(path.read_text())
+    shp = cat.ase.tilesets[1].tiles.shape[1:]
+    tiles = [np.frombuffer(base64.b64decode(t["rgba_b64"]), np.uint8).reshape(shp).copy()
+             for t in d.get("new_tiles", [])]
+    ids = _append_tiles(cat, 1, tiles)
+    cat.learned_l2 = {int(t["id"]): int(i) for t, i in zip(d.get("new_tiles", []), ids)}
+
+    def m(v: int) -> int:
+        return cat.learned_l2.get(int(v), int(v)) if v else 0
+
+    patches = []
+    for q in d.get("l1_patches", []):
+        fx = np.array(q["fixed"], dtype=np.int64)
+        patches.append(dict(id=q["id"], ctx=np.array(q["ctx"], dtype=np.int64),
+                            fixed=fx, chg=fx >= 0, n=int((fx >= 0).sum())))
+    patches.sort(key=lambda q: (-q["n"], q["id"]))
+    cat.l1_patches = patches
+    og = d.get("oct")
+    if og:
+        rows = []
+        for r in og["rows"]:
+            rows.append(dict(l_off=r["l_off"], left=[m(v) for v in r["left"]],
+                             pair=[m(v) for v in r["pair"]],
+                             r_off=r["r_off"], right=[m(v) for v in r["right"]], end=m(r["end"])))
+        cat.oct = dict(rows=rows)
+
+
+def apply_l1_patches(l1: np.ndarray, patches: List[dict], trio: Tuple[int, int, int]) -> int:
+    """Replay his L1 fixes: wherever the generated ids (walkable-normalised, 1-tile ring)
+    equal what he fixed, copy his ids into the cells he changed. Walkable ids keep the
+    3-wide phase. No part is invented; every id is one he placed."""
+    from numpy.lib.stride_tricks import sliding_window_view
+    if not patches:
+        return 0
+    norm = l1.copy()
+    norm[np.isin(norm, WALKABLE_L1)] = WALKABLE_L1[0]
+    H, W = l1.shape
+    used = np.zeros((H, W), dtype=bool)
+    n = 0
+    for q in patches:
+        h, w = q["ctx"].shape
+        if h > H or w > W:
+            continue
+        win = sliding_window_view(norm, (h, w))
+        hit = (win == q["ctx"]).all(axis=(2, 3))
+        for y, x in zip(*np.where(hit)):
+            y, x = int(y), int(x)
+            if used[y:y + h, x:x + w].any():
+                continue
+            for dy, dx in zip(*np.where(q["chg"])):
+                v = int(q["fixed"][dy, dx])
+                l1[y + dy, x + dx] = walkable_at(y + dy, x + dx, trio) if v in WALKABLE_L1 else v
+            used[y:y + h, x:x + w] = True
+            n += 1
+    return n
+
+
+def stamp_l2_octagon(dst: np.ndarray, cat: Catalog, x0: int, y0: int, n_n: int) -> bool:
+    """Chamfered L2 cap (45 deg outer corners all round, L1 wrap on E/N/W, diagonal S wings).
+
+    Same footprint width as the rect cap (10+4*n_n). Row 0 sits one tile above the rect rim;
+    the cap is 15 rows tall (6 top + 4 N-band + 5 S-face), so the S face lands 2 tiles lower
+    than the rect cap did, as in his hand-built versions. Middle columns repeat the learned
+    pair; the left half is anchored to the left piece and the right half to the right piece.
+    """
+    if not cat.oct:
+        return False
+    H, W = dst.shape
+    wtot = 10 + 4 * n_n
+    top = y0 - 1
+    if top < 0 or top + 15 > H or x0 < 0 or x0 + wtot > W:
+        return False
+    for r, row in enumerate(cat.oct["rows"]):
+        y = top + r
+        xl = x0 + row["l_off"]
+        xr_end = x0 + wtot - row["r_off"]
+        xr_start = xr_end - len(row["right"])
+        for i, t in enumerate(row["left"]):
+            if t and 0 <= xl + i < W:
+                dst[y, xl + i] = t
+        mid_l = xl + len(row["left"])
+        n_mid = xr_start - mid_l
+        a, b = row["pair"]
+        other = a if row["end"] == b else b
+        for k in range(max(0, n_mid)):
+            x = mid_l + k
+            if k < (n_mid + 1) // 2:
+                t = (a, b)[k % 2]
+            else:
+                t = row["end"] if (n_mid - 1 - k) % 2 == 0 else other
+            if t and 0 <= x < W:
+                dst[y, x] = t
+        for i, t in enumerate(row["right"]):
+            if t and 0 <= xr_start + i < W:
+                dst[y, xr_start + i] = t
+    return True
 
 
 def walkable_at(y: int, x: int, trio: Tuple[int, int, int] = WALKABLE_L1) -> int:
@@ -1590,8 +1706,11 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
     floors = []
     rng_f = random.Random(int(seed) + 2_000_003)
     for (tx, ty, n_n, n_mid) in caps:
-        stamp_l2_rect(l2, cat.pools["l2"], tx, ty, n_n, n_mid, rng_p, missing, ovr=cat.ovr)
-        _paint_l2_cap_top(l2, tx, ty, n_n, n_mid, cat.walkable_l2)
+        if n_n >= 1 and n_mid == 0 and stamp_l2_octagon(l2, cat, tx, ty, n_n):
+            missing["l2:octagon_cap"] += 1
+        else:
+            stamp_l2_rect(l2, cat.pools["l2"], tx, ty, n_n, n_mid, rng_p, missing, ovr=cat.ovr)
+            _paint_l2_cap_top(l2, tx, ty, n_n, n_mid, cat.walkable_l2)
         floors.append((tx, ty, n_n, n_mid, 2))
         # some 3-floor caps: extra cap + band/connector stacked on this one,
         # still on layer 2, inset on E/N/W, south face sitting on the lower band.
@@ -1607,8 +1726,11 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
             else:
                 ty3 = ty
             if ty3 >= 0 and tx3 >= 0 and tx3 + w3 <= l2.shape[1] and ty3 + 12 <= l2.shape[0]:
-                stamp_l2_rect(l2, cat.pools["l2"], tx3, ty3, n_n3, n_mid3, rng_p, missing, ovr=cat.ovr)
-                _paint_l2_cap_top(l2, tx3, ty3, n_n3, n_mid3, cat.walkable_l2)
+                if n_n3 >= 1 and stamp_l2_octagon(l2, cat, tx3, ty3, n_n3):
+                    missing["l2:octagon_cap"] += 1
+                else:
+                    stamp_l2_rect(l2, cat.pools["l2"], tx3, ty3, n_n3, n_mid3, rng_p, missing, ovr=cat.ovr)
+                    _paint_l2_cap_top(l2, tx3, ty3, n_n3, n_mid3, cat.walkable_l2)
                 floors.append((tx3, ty3, n_n3, n_mid3, 3))
                 if l2_kinds:
                     l2_kinds = list(l2_kinds) + ["l3_cap"]
@@ -1616,6 +1738,10 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
 
     _apply_l1_unotch(l1, mask, ox, oy, cat, missing)
     _paint_walkable(l1, cat.walkable_l1, only={15, 16, 101})
+    # round-4 hand fixes (concave junctions / V-notches / inner corners), replayed on L1
+    n_l1_patches = apply_l1_patches(l1, cat.l1_patches, cat.walkable_l1)
+    # octagon cap fills use the 3-wide walkable phase too
+    _paint_walkable(l2, cat.walkable_l2, only=set(cat.walkable_l2))
     l1_cells = int((l1 != 0).sum())
     l2_cells = int((l2 != 0).sum())
     # L2 off-plateau (body only is already constrained; count any L2 on empty L1)
@@ -1663,6 +1789,7 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
         "score": round(float(score), 3),
         "missing": dict(missing),
         "aspect": round(float(aspect), 2),
+        "l1_patches": int(n_l1_patches),
     }
 
 
