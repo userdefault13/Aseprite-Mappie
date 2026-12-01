@@ -464,6 +464,20 @@ def attach_walkable_and_inners(cat: Catalog) -> None:
 
 LEARNED_NAME = "main_learned_r4.json"
 
+# --- floor-contact ids (Julius, 2026-12-01): tiles that touch the ground of their level.
+# L1: outer ring on grass.  L2: outer ring on the L1 plateau.  Where the two floors meet,
+# the junction must be bridged by a 45 deg diagonal, never a square step.
+FLOOR_L1 = frozenset({1, 2, 3, 4, 23, 28, 29, 34, 49, 60, 73, 74})
+FLOOR_L2 = frozenset({1, 2, 3, 16, 25, 33, 34, 38, 68, 79})
+# Looks like the same family but is not in his lists (flagged, not used): L1 75/76 are the
+# S-face bottom row of the other pitch (100% grass-below, 280 uses each); L2 111/112 are the
+# S-face bottom row, 6/7 the NW outer counterparts of 16.
+FLOOR_L1_FLAGGED = frozenset({75, 76})
+FLOOR_L2_FLAGGED = frozenset({6, 7, 111, 112})
+WALL_L2 = frozenset({25, 34, 33, 38})   # vertical W/E wall floor tiles
+WING_L2 = frozenset({68, 79})           # 45 deg S-wing floor tiles (already diagonal)
+RIM_L2 = frozenset({1, 2, 3, 16})       # N rim floor tiles
+
 
 def attach_learned(cat: Catalog) -> None:
     """Load the mined fixes; append his new L2 tiles pixel-exact (never edited)."""
@@ -566,6 +580,112 @@ def stamp_l2_octagon(dst: np.ndarray, cat: Catalog, x0: int, y0: int, n_n: int) 
             if t and 0 <= xr_start + i < W:
                 dst[y, xr_start + i] = t
     return True
+
+
+
+def floor_junctions(l1: np.ndarray, l2: np.ndarray) -> List[dict]:
+    """Clusters where an L2 floor-contact cell touches (3x3, same cell included) an L1
+    floor-contact cell. kind: wall_foot (square step), wing (already 45 deg), n_rim."""
+    f1 = np.isin(l1, list(FLOOR_L1))
+    H, W = l1.shape
+    P = np.pad(f1, 1)
+    hit = np.zeros((H, W), dtype=bool)
+    for y, x in zip(*np.where(np.isin(l2, list(FLOOR_L2)))):
+        if P[y:y + 3, x:x + 3].any():
+            hit[y, x] = True
+    seen = np.zeros_like(hit)
+    out = []
+    for y in range(H):
+        for x in range(W):
+            if hit[y, x] and not seen[y, x]:
+                st = [(y, x)]
+                seen[y, x] = True
+                cells = []
+                while st:
+                    cy, cx = st.pop()
+                    cells.append((cy, cx))
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            ny, nx = cy + dy, cx + dx
+                            if 0 <= ny < H and 0 <= nx < W and hit[ny, nx] and not seen[ny, nx]:
+                                seen[ny, nx] = True
+                                st.append((ny, nx))
+                ids = {int(l2[c]) for c in cells}
+                if ids & WALL_L2:
+                    kind = "wall_foot"
+                elif ids & WING_L2:
+                    kind = "wing"
+                else:
+                    kind = "n_rim"
+                out.append(dict(kind=kind, cells=cells))
+    return out
+
+
+def _square_step(l2: np.ndarray, cells: List[Tuple[int, int]]) -> bool:
+    """A wall_foot junction is a square step if >=2 vertically stacked L2 wall-floor tiles
+    end on the L1 floor; the 45 deg connector leaves a run of 1 (the diagonal's foot)."""
+    ws = {c for c in cells if int(l2[c]) in WALL_L2}
+    return any((y - 1, x) in ws for (y, x) in ws)
+
+
+def connect_floor_diagonals(l1: np.ndarray, l2: np.ndarray, octs: List[Tuple[int, int, int]],
+                            cat: Catalog, rects: Optional[List[Tuple[int, int, int]]] = None) -> dict:
+    """Where a cap's vertical W/E wall lands on the L1 floor, drop the vertical strips
+    outside the cap's own 45 deg block so L1's south face meets the diagonal.
+    Uses only tiles already in the cap (no new art).
+    octs:  (x0, top, wtot) octagon caps; rects: (x0, ys, wtot) rect caps, ys = row of the
+    SW/SE outer block (its 4 wall rows are ys..ys+3)."""
+    rep = dict(detected=0, fixed=0, unresolved=0, by_kind={}, connectors=0, details=[])
+    before = floor_junctions(l1, l2)
+    sq_before = sum(1 for j in before if j["kind"] == "wall_foot" and _square_step(l2, j["cells"]))
+    rep["detected"] = len(before)
+    rep["square_steps_before"] = sq_before
+    for j in before:
+        rep["by_kind"][j["kind"]] = rep["by_kind"].get(j["kind"], 0) + 1
+    F1 = np.isin(l1, list(FLOOR_L1))
+    H, W = l2.shape
+    jobs = []
+    if cat.oct:
+        for (x0, top, wtot) in octs:
+            rows = cat.oct["rows"]
+            w_cells = [(top + r, x0 + rows[r]["l_off"] + c) for r, n in ((6, 3), (7, 2), (8, 1)) for c in range(n)]
+            e_cells = [(top + r, x0 + wtot - rows[r]["r_off"] - 1 - c) for r, n in ((6, 2), (7, 1), (8, 1)) for c in range(n)]
+            jobs.append(("oct", "W", x0, top + 9, w_cells, top + 5))
+            jobs.append(("oct", "E", x0 + wtot - 1, top + 9, e_cells, top + 5))
+    for (x0, ys, wtot) in (rects or []):
+        xr0 = x0 + wtot - 5
+        w_cells = [(ys + r, x0 + c) for r, n in ((0, 3), (1, 2), (2, 1)) for c in range(n)]
+        e_cells = [(ys + r, xr0 + 4 - c) for r, n in ((0, 3), (1, 2), (2, 1)) for c in range(n)]
+        jobs.append(("rect", "W", x0, ys + 3, w_cells, ys - 1))
+        jobs.append(("rect", "E", xr0 + 4, ys + 3, e_cells, ys - 1))
+    for (mode, side, xs, yb, cells, ytop) in jobs:
+        # the L1 floor line may cross the wall anywhere along the 4-row block (+2 rows below)
+        if side == "W":
+            zone = F1[max(0, ytop): yb + 3, max(0, xs - 2): xs + 2]
+        else:
+            zone = F1[max(0, ytop): yb + 3, max(0, xs - 1): xs + 3]
+        if not zone.any():
+            continue
+        n = 0
+        for (y, x) in cells:
+            # only where L1 below is wall / S-face (not plateau top): the L2 wall keeps its
+            # strips above L1's south-face top edge and turns diagonal from there down
+            if (0 <= y < H and 0 <= x < W and l2[y, x] != 0 and l1[y, x] != 0
+                    and int(l1[y, x]) not in WALKABLE_L1):
+                l2[y, x] = 0
+                n += 1
+        if n:
+            rep["connectors"] += 1
+            rep["details"].append(dict(mode=mode, side=side, x=int(xs), y=int(yb), cleared=n))
+    after = floor_junctions(l1, l2)
+    bad = [j for j in after if j["kind"] == "wall_foot" and _square_step(l2, j["cells"])]
+    rep["unresolved"] = len(bad)
+    rep["unresolved_cells"] = [j["cells"][0] for j in bad]
+    rep["fixed"] = max(0, sq_before - len(bad))
+    rep["after_by_kind"] = {}
+    for j in after:
+        rep["after_by_kind"][j["kind"]] = rep["after_by_kind"].get(j["kind"], 0) + 1
+    return rep
 
 
 def walkable_at(y: int, x: int, trio: Tuple[int, int, int] = WALKABLE_L1) -> int:
@@ -1684,7 +1804,8 @@ DEFAULT_SIZE = (80, 52)  # tiles (W, H) — large enough for long ranges
 EDGE_MARGIN = 3
 
 
-def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, model=None) -> dict:
+def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, model=None,
+             floor_rule: bool = True) -> dict:
     # Shape/placement stream is independent of part-picking so a seed keeps the
     # same coarse mask and cap position when stamp rules change.
     rng = random.Random(int(seed))
@@ -1704,13 +1825,17 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
     # L2 on the plateau (layer 2 only; L1 stays complete underneath)
     caps, l2_kinds = make_l2_on_l1(l1, rng, margin=4)
     floors = []
+    octs: List[Tuple[int, int, int]] = []
+    rects: List[Tuple[int, int, int]] = []
     rng_f = random.Random(int(seed) + 2_000_003)
     for (tx, ty, n_n, n_mid) in caps:
         if n_n >= 1 and n_mid == 0 and stamp_l2_octagon(l2, cat, tx, ty, n_n):
             missing["l2:octagon_cap"] += 1
+            octs.append((tx, ty - 1, 10 + 4 * n_n))
         else:
             stamp_l2_rect(l2, cat.pools["l2"], tx, ty, n_n, n_mid, rng_p, missing, ovr=cat.ovr)
             _paint_l2_cap_top(l2, tx, ty, n_n, n_mid, cat.walkable_l2)
+            rects.append((tx, ty + 3 + 4 * n_mid, 10 + 4 * n_n))
         floors.append((tx, ty, n_n, n_mid, 2))
         # some 3-floor caps: extra cap + band/connector stacked on this one,
         # still on layer 2, inset on E/N/W, south face sitting on the lower band.
@@ -1728,9 +1853,11 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
             if ty3 >= 0 and tx3 >= 0 and tx3 + w3 <= l2.shape[1] and ty3 + 12 <= l2.shape[0]:
                 if n_n3 >= 1 and stamp_l2_octagon(l2, cat, tx3, ty3, n_n3):
                     missing["l2:octagon_cap"] += 1
+                    octs.append((tx3, ty3 - 1, 10 + 4 * n_n3))
                 else:
                     stamp_l2_rect(l2, cat.pools["l2"], tx3, ty3, n_n3, n_mid3, rng_p, missing, ovr=cat.ovr)
                     _paint_l2_cap_top(l2, tx3, ty3, n_n3, n_mid3, cat.walkable_l2)
+                    rects.append((tx3, ty3 + 3 + 4 * n_mid3, 10 + 4 * n_n3))
                 floors.append((tx3, ty3, n_n3, n_mid3, 3))
                 if l2_kinds:
                     l2_kinds = list(l2_kinds) + ["l3_cap"]
@@ -1754,6 +1881,12 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
         n_l1_model = int(take.sum())
     # octagon cap fills use the 3-wide walkable phase too
     _paint_walkable(l2, cat.walkable_l2, only=set(cat.walkable_l2))
+    # floor rule: L2 floor meets L1 floor -> 45 deg connector, then validate
+    if floor_rule:
+        floor_rep = connect_floor_diagonals(l1, l2, octs, cat, rects)
+    else:
+        floor_rep = connect_floor_diagonals(l1.copy(), l2.copy(), [], cat, [])
+        floor_rep["rule_off"] = True
     l1_cells = int((l1 != 0).sum())
     l2_cells = int((l2 != 0).sum())
     # L2 off-plateau (body only is already constrained; count any L2 on empty L1)
@@ -1803,6 +1936,7 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
         "aspect": round(float(aspect), 2),
         "l1_patches": int(n_l1_patches),
         "l1_model_changes": int(n_l1_model),
+        "floor": floor_rep,
     }
 
 
@@ -1917,6 +2051,10 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
             "l1_cells", "l2_cells", "l2_caps", "l2_off", "aspect",
             "l1_shape", "l2_shapes",
         )})
+        fl = g["floor"]
+        rows[-1].update(floor_detected=fl["detected"], floor_square_before=fl["square_steps_before"],
+                        floor_connectors=fl["connectors"], floor_fixed=fl["fixed"],
+                        floor_unresolved=fl["unresolved"])
         print("seed {} score {} l1 {} l2 {} caps {} off {} asp {} {} fail {}".format(
             seed, g["score"], g["l1_cells"], g["l2_cells"], g["l2_caps"],
             g["l2_off"], g["aspect"], g["l1_shape"], g["hard_fail"],
@@ -1954,6 +2092,8 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
         d = {k: m[k] for k in COLS if k in m}
         if isinstance(d.get("l2_shapes"), list):
             d["l2_shapes"] = ",".join(d["l2_shapes"])
+        for k in ("floor_detected", "floor_square_before", "floor_connectors", "floor_fixed", "floor_unresolved"):
+            d[k] = m.get(k)
         d["png"] = m.get("png")
         d["aseprite"] = m.get("aseprite")
         d["missing"] = by_seed[m["seed"]]["missing"]
@@ -1966,6 +2106,8 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
         "seed0": seed0,
         "zero_red": n,  # assembler only stamps his tiles
         "no_hard_fail": sum(1 for m in rows if not m["hard_fail"]),
+        "floor": {k: sum(m.get(k, 0) for m in rows) for k in (
+            "floor_detected", "floor_square_before", "floor_connectors", "floor_fixed", "floor_unresolved")},
         "top": [m["seed"] for m in top],
         "top_shapes": [by_seed[m["seed"]]["l1_shape"] for m in top],
         "missing_cases": dict(all_missing),
@@ -2012,6 +2154,8 @@ def main(argv=None) -> int:
     pp.add_argument("--root", type=Path, default=None)
     pp.add_argument("--out-l1", type=Path, default=Path("/workspace/mappie/main_parts_l1.png"))
     pp.add_argument("--out-l2", type=Path, default=Path("/workspace/mappie/main_parts_l2.png"))
+    pf = sub.add_parser("floor-check", help="validate L1/L2 floor junctions in a round folder")
+    pf.add_argument("--round-dir", type=Path, required=True)
     pt = sub.add_parser("selftest")
     pt.add_argument("--root", type=Path, default=None)
     pe = sub.add_parser("evolve")
@@ -2042,6 +2186,21 @@ def main(argv=None) -> int:
             print("  #{:02d} {:>2}x{:<2} @({:>2},{:>2}) n={:<3} {}".format(
                 p_.index, p_.w, p_.h, p_.x, p_.y, p_.n, p_.role))
         print("selftest", json.dumps(selftest(cat)))
+        return 0
+    if args.cmd == "floor-check":
+        from tilemap_generator.ase_tilemap import place_tilemap
+        tot = Counter()
+        for f in sorted(Path(args.round_dir).glob("seed*.aseprite")):
+            a = read(f)
+            l1_, l2_ = place_tilemap(a, "Layer 1"), place_tilemap(a, "Layer 2")
+            js = floor_junctions(l1_, l2_)
+            sq = [j for j in js if j["kind"] == "wall_foot" and _square_step(l2_, j["cells"])]
+            kinds = Counter(j["kind"] for j in js)
+            print("{} junctions {} (wall_foot {}, wing {}, n_rim {})  square steps left {}".format(
+                f.stem, len(js), kinds["wall_foot"], kinds["wing"], kinds["n_rim"], len(sq)))
+            tot["junctions"] += len(js)
+            tot["square_steps_left"] += len(sq)
+        print("TOTAL", dict(tot))
         return 0
     if args.cmd == "selftest":
         cat = build_catalog(args.root)
