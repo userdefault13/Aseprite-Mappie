@@ -37,9 +37,11 @@ from tilemap_generator import main_autotile as at
 from tilemap_generator import main_gen as mg
 
 REF_CANDIDATES = (
+    "julius_main_tileset_walkable_2026-11-30.aseprite",
     "mountain_parts_2026-11-30b.aseprite",
     "julius_main_tileset_2026-11-30.aseprite",
 )
+WALKABLE_L1 = (15, 16, 101)  # stored L1 ids: pathway / plateau top
 
 # 4-neighbor bits: N=1 E=2 S=4 W=8
 NBIT, EBIT, SBIT, WBIT = 1, 2, 4, 8
@@ -168,19 +170,17 @@ def _font(size: int):
 
 def ref_file(root=None) -> Path:
     root = at._root(root)
-    ref = root / "assets" / "reference"
+    dirs = [
+        root / "assets" / "reference",
+        Path("/workspace/mappie/ref"),
+    ]
+    # Prefer the walkable main in every known location before older catalogs.
     for name in REF_CANDIDATES:
-        p = ref / name
-        if p.is_file():
-            return p
-    # box analysis copies
-    for p in (
-        Path("/workspace/mappie/ref/mountain_parts_2026-11-30b.aseprite"),
-        Path("/workspace/mappie/ref/julius_main_tileset_2026-11-30.aseprite"),
-    ):
-        if p.is_file():
-            return p
-    raise FileNotFoundError("mountain parts .aseprite not found under {}".format(ref))
+        for d in dirs:
+            p = d / name
+            if p.is_file():
+                return p
+    raise FileNotFoundError("mountain parts .aseprite not found under {}".format(dirs[0]))
 
 
 def load_catalog_ase(root=None) -> AseFile:
@@ -257,6 +257,10 @@ class Catalog:
     # assembler pools (lists of id blocks)
     pools: Dict[str, Dict[str, List[np.ndarray]]] = field(default_factory=dict)
     ovr: Optional["FixOverrides"] = None
+    walkable_l1: Tuple[int, int, int] = WALKABLE_L1
+    walkable_l2: Tuple[int, int, int] = WALKABLE_L1
+    inner_se: Optional[np.ndarray] = None  # 45° SE-facing inner (old #18)
+    inner_sw: Optional[np.ndarray] = None  # 45° SW-facing inner (old #15)
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -280,8 +284,9 @@ def build_catalog(root=None) -> Catalog:
     ase = load_catalog_ase(root)
     c1, c2 = ase.cels[0], ase.cels[1]
     tw, th = ase.tilesets[0].tile_w, ase.tilesets[0].tile_h
-    l1 = segment_layer(c1.ids, "l1", L1_ROLES)
+    l1 = segment_layer(c1.ids, "l1", {})
     l2 = segment_layer(c2.ids, "l2", L2_ROLES)
+    l1 = _assign_l1_roles(l1)
     cat = Catalog(
         ase=ase, l1=l1, l2=l2,
         l1_cel=c1.ids, l2_cel=c2.ids,
@@ -335,6 +340,7 @@ def build_catalog(root=None) -> Catalog:
             cat.pools["l1"]["S_AB"] = _split_h(p_.ids, 2)
             break
     attach_fix_overrides(cat, root)
+    attach_walkable_and_inners(cat)
     return cat
 
 
@@ -368,6 +374,273 @@ def _fix_path(root=None) -> Optional[Path]:
         if pth.is_file():
             return pth
     return None
+
+
+
+def _assign_l1_roles(parts: List[Part]) -> List[Part]:
+    """Keep catalog role indices stable if the walkable 101 swatch is part #00."""
+    off = 0
+    if parts and parts[0].n == 1 and int(parts[0].ids[0, 0]) == 101:
+        parts[0].role = "walkable swatch"
+        off = 1
+    for i, p in enumerate(parts):
+        if i < off:
+            continue
+        p.role = L1_ROLES.get(i - off, "unlabeled")
+    return parts
+
+
+def _append_tiles(cat: Catalog, ts_id: int, tiles: List[np.ndarray]) -> List[int]:
+    """Append pixel-new tiles to a tileset; return the new (or existing) ids.
+
+    Existing tiles that already match a candidate pixel-for-pixel are reused.
+    His art is never modified.
+    """
+    if not tiles:
+        return []
+    ts = cat.ase.tilesets[ts_id]
+    inv = {ts.tiles[i].tobytes(): i for i in range(ts.tiles.shape[0])}
+    ids = []
+    appended = []
+    n0 = int(ts.tiles.shape[0])
+    for tile in tiles:
+        sig = tile.tobytes()
+        if sig in inv:
+            ids.append(inv[sig])
+            continue
+        new_id = n0 + len(appended)
+        appended.append(tile.copy())
+        inv[sig] = new_id
+        ids.append(new_id)
+    if appended:
+        ext = np.concatenate([ts.tiles, np.stack(appended, axis=0)], axis=0)
+        cat.ase.tilesets[ts_id] = Tileset(
+            id=ts.id, tile_w=ts.tile_w, tile_h=ts.tile_h, tiles=ext, name=ts.name,
+        )
+    return ids
+
+
+def attach_walkable_and_inners(cat: Catalog) -> None:
+    """Copy L1 walkable 15/16/101 onto the L2 tileset and cache inner-corner parts.
+
+    L2's own ids 15, 16 and 101 are different art (cliff/grass). If the L2
+    tileset has no pixel-exact copy of the L1 walkable tiles, append copies.
+    """
+    l1_ts = cat.ase.tilesets[0].tiles
+    wanted = []
+    for i in WALKABLE_L1:
+        if i >= l1_ts.shape[0]:
+            raise RuntimeError("L1 tileset is missing walkable id {}".format(i))
+        wanted.append(l1_ts[i])
+    l2_ids = _append_tiles(cat, 1, wanted)
+    cat.walkable_l1 = WALKABLE_L1
+    cat.walkable_l2 = tuple(l2_ids)
+    # old catalog #15 = SW-facing compound 45, #18 = SE-facing compound 45
+    # (role indices after the optional 101 swatch offset)
+    se = sw = None
+    for p in cat.l1:
+        if p.role != "compound 45 pair":
+            continue
+        ids = set(int(v) for v in p.ids.ravel() if v)
+        if 90 in ids and 94 in ids:
+            # left 6-col unit of the SE-facing pair
+            se = p.ids[:, :6].copy() if p.w >= 6 else p.ids.copy()
+        elif 87 in ids and 89 in ids:
+            # right 5-col unit of the SW-facing pair
+            sw = p.ids[:, -5:].copy() if p.w >= 5 else p.ids.copy()
+    cat.inner_se = se
+    cat.inner_sw = sw
+
+
+def walkable_at(y: int, x: int, trio: Tuple[int, int, int] = WALKABLE_L1) -> int:
+    """3-wide repeating pathway: 15, 16, 101, row-shifted."""
+    return int(trio[(x + y) % 3])
+
+
+def _paint_walkable(dst: np.ndarray, trio: Tuple[int, int, int],
+                    only: Optional[set] = None) -> int:
+    """Repaint matching cells in-place with the 15/16/101 (or L2-copy) trio."""
+    if only is None:
+        only = set(trio)
+    n = 0
+    H, W = dst.shape
+    for y in range(H):
+        for x in range(W):
+            if int(dst[y, x]) in only:
+                dst[y, x] = walkable_at(y, x, trio)
+                n += 1
+    return n
+
+
+def _paint_l2_cap_top(dst: np.ndarray, x0: int, y0: int, n_n: int, n_mid: int,
+                      trio: Tuple[int, int, int]) -> None:
+    """Paint a >=3-wide walkable top on an L2 cap (N-band + mid interior)."""
+    wtot = 10 + 4 * n_n
+    H, W = dst.shape
+    # rows y0+1 and y0+2 (below the grass fringe) and mid-band interiors
+    y_lo = y0 + 1
+    y_hi = y0 + 3 + 4 * n_mid  # exclusive; S-face starts here
+    x_lo = x0 + 2
+    x_hi = x0 + wtot - 2
+    if x_hi - x_lo < 3:
+        x_lo, x_hi = x0 + 1, x0 + wtot - 1
+    # Mid interior (between the 5-wide W/E walls) may be empty; fill it.
+    mid_x0, mid_x1 = x0 + 5, x0 + wtot - 5
+    for y in range(max(0, y_lo), min(H, y_hi)):
+        for x in range(max(0, x_lo), min(W, x_hi)):
+            # On the N-band, only repaint existing top tiles (keep grass fringe
+            # at the true north edge, already handled by starting at y0+1).
+            # In mid rows, also fill empty interior so wide+tall caps work.
+            if dst[y, x] != 0 or (mid_x0 <= x < mid_x1 and y >= y0 + 3):
+                dst[y, x] = walkable_at(y, x, trio)
+
+
+def _apply_l1_unotch(dst: np.ndarray, mask: np.ndarray, ox: int, oy: int,
+                     cat: Catalog, missing: Counter) -> None:
+    """South U-notch / bite: 45° inner corners, fill shoulder holes, dirt diagonal.
+
+    Learned from Julius's L1 fix of seed 4006. Never use outer SW/SE corners
+    at a south-facing bay's shoulders.
+    """
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return
+    Hm, Wm = m.shape
+    se_blk, sw_blk = cat.inner_se, cat.inner_sw
+    if se_blk is None or sw_blk is None:
+        missing["l1:unotch_parts_missing"] += 1
+        return
+
+    def occ(y, x):
+        return 0 <= y < Hm and 0 <= x < Wm and bool(m[y, x])
+
+    # S-start rows (same rule as stamp_l1_mask)
+    s_start = np.zeros_like(m)
+    for x in range(Wm):
+        for y0, y1 in _v_runs(m[:, x]):
+            if y1 - y0 + 1 < L1_MIN_H:
+                continue
+            s_start[y1 - 2, x] = True
+
+    # A south U-notch is a gap between two same-row S-runs (the arms) with a
+    # shorter S-run (the back wall) sitting north of that gap.
+    notches = []
+    rows = [y for y in range(Hm) if s_start[y].any()]
+    for cy in rows:
+        runs = _h_runs(s_start[cy])
+        if len(runs) < 2:
+            continue
+        for i in range(len(runs) - 1):
+            left, right = runs[i], runs[i + 1]
+            gap0, gap1 = left[1] + 1, right[0] - 1
+            if gap1 < gap0:
+                continue
+            back = None
+            for ny in range(cy - 1, max(-1, cy - 5), -1):
+                for x0, x1 in _h_runs(s_start[ny]):
+                    # overlap the gap
+                    if x1 < gap0 or x0 > gap1:
+                        continue
+                    back = (ny, x0, x1)
+                    break
+                if back:
+                    break
+            if back:
+                notches.append((back, left, right, cy))
+
+    for (by, bx0, bx1), left, right, arm_y in notches:
+        ys = oy + by * 2
+        # Holes sit ~3 tiles below the back wall's S-band top (seed 4006).
+        hy = ys + 3
+        if True:  # west shoulder: SE-facing inner
+            hx = ox + bx0 * 2
+            _stamp_unotch_se(dst, se_blk, hy, hx, missing)
+        if True:  # east shoulder: SW-facing inner
+            hx = ox + (bx1 + 1) * 2 - 1
+            _stamp_unotch_sw(dst, sw_blk, hy, hx, missing)
+        missing["l1:unotch_inner_corners"] += 1
+
+
+def _in_bounds(dst, y, x) -> bool:
+    return 0 <= y < dst.shape[0] and 0 <= x < dst.shape[1]
+
+
+def _stamp_unotch_se(dst: np.ndarray, block: np.ndarray, hy: int, hx: int,
+                     missing: Counter) -> None:
+    """Place the SE inner so S-face 60 fills the west shoulder hole at (hy, hx)."""
+    # Prefer a real 1-tile hole near the predicted spot.
+    hy, hx = _find_shoulder_hole(dst, hy, hx, west=True)
+    # block[6, 3] == 60 in the catalog unit
+    # rows 0-1 of the catalog unit are E-wall tiles; skip them so they
+    # are not stamped into the plateau above the shoulder.
+    oy, ox = hy - 6, hx - 3
+    _stamp_block_keep_walls(dst, block[2:], oy + 2, ox)
+    if _in_bounds(dst, hy, hx):
+        dst[hy, hx] = 60
+    # dirt-top diagonal into the fill (38 stepping NW)
+    for k in range(0, 6):
+        y, x = hy - 3 - k, hx - k
+        if not _in_bounds(dst, y, x):
+            continue
+        if int(dst[y, x]) in (0, 15, 16, 101, 38):
+            dst[y, x] = 38
+        # 46 / 43 sit on the step just east of 38 at the first two rungs
+        if k <= 2 and _in_bounds(dst, y, x + 1) and int(dst[y, x + 1]) in (0, 15, 16, 101):
+            dst[y, x + 1] = 46 if k == 0 else 43
+
+
+def _stamp_unotch_sw(dst: np.ndarray, block: np.ndarray, hy: int, hx: int,
+                     missing: Counter) -> None:
+    """Place the SW inner so S-face 49 fills the east shoulder hole at (hy, hx)."""
+    hy, hx = _find_shoulder_hole(dst, hy, hx, west=False)
+    # block[6, 1] == 49 in the catalog unit
+    oy, ox = hy - 6, hx - 1
+    _stamp_block_keep_walls(dst, block[2:], oy + 2, ox)
+    if _in_bounds(dst, hy, hx):
+        dst[hy, hx] = 49
+    for k in range(0, 6):
+        y, x = hy - 3 - k, hx + k
+        if not _in_bounds(dst, y, x):
+            continue
+        if int(dst[y, x]) in (0, 15, 16, 101, 43, 38):
+            dst[y, x] = 43 if k else 38
+        if k <= 2 and _in_bounds(dst, y, x - 1) and int(dst[y, x - 1]) in (0, 15, 16, 101):
+            dst[y, x - 1] = 46 if k == 0 else 38
+
+
+def _find_shoulder_hole(dst: np.ndarray, hy: int, hx: int, west: bool) -> Tuple[int, int]:
+    """Snap to a 1-tile L1 hole (empty, L1 on N and on both sides) near the guess."""
+    H, W = dst.shape
+    best = (hy, hx)
+    best_d = 99
+    for y in range(max(0, hy - 2), min(H, hy + 3)):
+        for x in range(max(0, hx - 4), min(W, hx + 5)):
+            if dst[y, x] != 0:
+                continue
+            n = (y > 0 and dst[y - 1, x] != 0)
+            w = (x > 0 and dst[y, x - 1] != 0)
+            e = (x + 1 < W and dst[y, x + 1] != 0)
+            s = (y + 1 < H and dst[y + 1, x] != 0)
+            if n and w and e and not s:
+                d = abs(y - hy) + abs(x - hx)
+                if d < best_d:
+                    best_d = d
+                    best = (y, x)
+    return best
+
+
+def _stamp_block_keep_walls(dst: np.ndarray, block: np.ndarray, oy: int, ox: int) -> None:
+    """Stamp a part, skipping zeros so we do not punch new holes."""
+    h, w = block.shape
+    H, W = dst.shape
+    for r in range(h):
+        for c in range(w):
+            t = int(block[r, c])
+            if t == 0:
+                continue
+            y, x = oy + r, ox + c
+            if 0 <= y < H and 0 <= x < W:
+                dst[y, x] = t
 
 
 def attach_fix_overrides(cat: Catalog, root=None) -> None:
@@ -694,11 +967,7 @@ def stamp_l2_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
     n_mid = max(0, n_mid)
     wtot = 10 + 4 * n_n
     htot = 12 + 4 * n_mid
-    # wide + tall would leave a mid interior with no fill part
-    if n_n > 0 and n_mid > 0:
-        missing["l2:no_fill_part (wide+tall; using n_mid=0 ridge)"] += 1
-        n_mid = 0
-        htot = 12
+    # mid interior is filled with walkable 15/16/101 copies (no catalog fill part)
 
     def P(name):
         b = _pick(pools.get(name, []), rng)
@@ -1314,11 +1583,39 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
     mask, kind = make_l1_mask(rng, Hc, Wc)
     ox, oy = EDGE_MARGIN, EDGE_MARGIN
     stamp_l1_mask(l1, cat.pools["l1"], mask, ox, oy, rng_p, missing)
-    # L2 on the resulting plateau
+    # Place L2 from the stamped L1 occupancy *before* U-notch hole-fills so
+    # the cap position stays stable when stamp rules change.
+    # L2 on the plateau (layer 2 only; L1 stays complete underneath)
     caps, l2_kinds = make_l2_on_l1(l1, rng, margin=4)
+    floors = []
+    rng_f = random.Random(int(seed) + 2_000_003)
     for (tx, ty, n_n, n_mid) in caps:
         stamp_l2_rect(l2, cat.pools["l2"], tx, ty, n_n, n_mid, rng_p, missing, ovr=cat.ovr)
+        _paint_l2_cap_top(l2, tx, ty, n_n, n_mid, cat.walkable_l2)
+        floors.append((tx, ty, n_n, n_mid, 2))
+        # some 3-floor caps: extra cap + band/connector stacked on this one,
+        # still on layer 2, inset on E/N/W, south face sitting on the lower band.
+        if n_n >= 3 and rng_f.random() < 0.3:
+            n_n3 = max(1, n_n - 2)
+            n_mid3 = 0
+            w3 = 10 + 4 * n_n3
+            # inset 4 tiles each side (one L2 N unit); sit the upper south
+            # face on the lower N/mid band when there is room, else same north.
+            tx3 = tx + (10 + 4 * n_n - w3) // 2
+            if n_mid >= 3:
+                ty3 = ty + 4 * n_mid - 9
+            else:
+                ty3 = ty
+            if ty3 >= 0 and tx3 >= 0 and tx3 + w3 <= l2.shape[1] and ty3 + 12 <= l2.shape[0]:
+                stamp_l2_rect(l2, cat.pools["l2"], tx3, ty3, n_n3, n_mid3, rng_p, missing, ovr=cat.ovr)
+                _paint_l2_cap_top(l2, tx3, ty3, n_n3, n_mid3, cat.walkable_l2)
+                floors.append((tx3, ty3, n_n3, n_mid3, 3))
+                if l2_kinds:
+                    l2_kinds = list(l2_kinds) + ["l3_cap"]
+                missing["l2:3floor_cap"] += 1
 
+    _apply_l1_unotch(l1, mask, ox, oy, cat, missing)
+    _paint_walkable(l1, cat.walkable_l1, only={15, 16, 101})
     l1_cells = int((l1 != 0).sum())
     l2_cells = int((l2 != 0).sum())
     # L2 off-plateau (body only is already constrained; count any L2 on empty L1)
@@ -1378,7 +1675,7 @@ def selftest(cat: Catalog) -> dict:
     pools_l2 = {k: (v[:1] if v else v) for k, v in cat.pools["l2"].items()}
     dst = np.zeros((12, 10), dtype=np.int64)
     stamp_l2_rect(dst, pools_l2, 0, 0, 0, 0, rng, missing)
-    truth = cat.l2[0].ids
+    truth = next(p.ids for p in cat.l2 if p.role == "assembly (full cap)")
     l2_ok = truth.shape == dst.shape and np.array_equal(truth, dst)
 
     pools_l1 = {k: (v[:1] if v else v) for k, v in cat.pools["l1"].items()}
@@ -1391,13 +1688,13 @@ def selftest(cat: Catalog) -> dict:
     stamp(dst1, p["SW"][0], 4, 0)
     stamp(dst1, p["SE"][0], 4, 6)
     stamp(dst1, p["S"][0], 5, 4)
-    truth1 = cat.l1[3].ids
+    truth1 = next(p.ids for p in cat.l1 if p.role == "assembly (hole)")
     l1_ok = truth1.shape == dst1.shape and np.array_equal(truth1, dst1)
     # #04 frame: W/E + corners (ignore plus-hole zeros in the middle)
     dst4 = np.zeros((12, 10), dtype=np.int64)
     stamp_l1_rect(dst4, pools_l1, 0, 0, 0, 1, rng, Counter())
     # compare only the frame tiles that #04 actually painted
-    t4 = cat.l1[4].ids
+    t4 = next(p.ids for p in cat.l1 if p.role == "assembly (plus-hole)")
     # #04 is 13 tall (extra painted tip); compare first 12 rows where t4 nonempty
     t4c = t4[:12]
     frame_ok = t4c.shape == dst4.shape
