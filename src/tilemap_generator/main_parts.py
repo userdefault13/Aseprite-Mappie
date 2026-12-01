@@ -266,6 +266,7 @@ class Catalog:
     oct: Optional[dict] = None  # learned chamfered-cap grammar, ids already mapped to this tileset
     learned_l2: Dict[int, int] = field(default_factory=dict)  # canonical new-tile id -> tileset id
     l2_patches: List[dict] = field(default_factory=list)  # round-6 feathering patches (L2, stored ids)
+    l1_in_l2: Dict[int, int] = field(default_factory=dict)  # L1 S-face id -> pixel-exact copy id in the L2 tileset
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -348,6 +349,7 @@ def build_catalog(root=None) -> Catalog:
     attach_walkable_and_inners(cat)
     attach_learned(cat)
     attach_learned_r6(cat)
+    attach_l1_copies(cat)
     return cat
 
 
@@ -573,7 +575,105 @@ def attach_learned_r6(cat: Catalog) -> None:
     cat.l2_patches = patches
 
 
-def apply_l2_patches(l2: np.ndarray, patches: List[dict], walk: Tuple[int, int, int]) -> int:
+# ---------------------------------------------------------------------------
+# Round 7: two-band L2 walls + feathering the wall foot with L1 art (Julius, 2026-12-01)
+# ---------------------------------------------------------------------------
+# An L2 cap is a two-band stack standing on the L1 plateau.  Bands, from his marks on seed 7002:
+#   W wall  : bottom band (outer, dark vertical wall, marked 5) = ids 25 26 27 34 (+68 at the foot);
+#             top band (inner diagonal wall, marked 4)         = ids 35 39 41 136 138 (+42 46 47 52 53)
+#   S face  : top band (marked 2)    = octagon rows 6-9  (ids 43 44 91 92 94 95 97 98)
+#             bottom band (marked 3) = octagon rows 10-14 (ids 101 100 104 105 108 109 97 98 111 112)
+#   E wall  : bottom band = 186 188 214 215 (+84 77 79 at the foot); top band = 185 187 30 31 45 40 48-51 54-57
+# Where the whole stack stands on the L1 floor the bottom band meets L1's own S-face bands.
+L2_BANDS = {
+    "W_bottom": frozenset({25, 26, 27, 34, 68}),
+    "W_top": frozenset({35, 39, 41, 42, 46, 47, 52, 53, 136, 138}),
+    "E_bottom": frozenset({186, 188, 214, 215, 84, 77, 79}),
+    "E_top": frozenset({185, 187, 30, 31, 45, 40, 48, 49, 50, 51, 54, 55, 56, 57}),
+}
+OCT_S_TOP_ROWS = (6, 7, 8, 9)            # rows of the learned octagon grammar (cat.oct["rows"])
+OCT_S_BOTTOM_ROWS = (10, 11, 12, 13, 14)
+# L1 straight S-face band ids (rows of the 5-row wave face); corners are not copied
+L1_SFACE_STRAIGHT = (44, 45, 53, 54, 55, 56, 63, 64, 65, 66, 69, 70, 71, 72, 73, 74, 75, 76)
+TOP_BAND_IDS = L2_BANDS["W_top"] | L2_BANDS["E_top"]
+
+
+def attach_l1_copies(cat: Catalog) -> None:
+    """Append pixel-exact copies of the L1 straight S-face tiles to the L2 tileset (L1 itself untouched)."""
+    l1t = cat.ase.tilesets[0].tiles
+    ids = _append_tiles(cat, 1, [l1t[i].copy() for i in L1_SFACE_STRAIGHT])
+    cat.l1_in_l2 = {int(i): int(j) for i, j in zip(L1_SFACE_STRAIGHT, ids)}
+
+
+def l2_band_stats(l2: np.ndarray) -> Dict[str, int]:
+    """Cell counts per wall band (id based) for reporting."""
+    out = {}
+    for k, v in L2_BANDS.items():
+        out[k] = int(np.isin(l2, list(v)).sum())
+    return out
+
+
+def feather_l2_feet_with_l1(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
+                            frozen: Optional[np.ndarray] = None) -> dict:
+    """Where an L2 wall's foot comes down on the L1 south face, paint L1 art on layer 2.
+
+    A foot cell is the W/E-most cell of an L2 run whose L1 tile underneath is a straight S-face band
+    tile and whose outward neighbour is an exposed L1 S-face band tile (no L2).  The cell is replaced
+    by the L2-tileset copy of the L1 id under it, so the L1 wave bands run into the 45 deg wall instead
+    of being cut by the wall's bottom-band edge.  Top-band cells, walkable cells and cells replayed by a
+    learned patch (`frozen`) are never touched.  L1 is not modified."""
+    H, W = l2.shape
+    sface = set(L1_SFACE_STRAIGHT)
+    rng_l1 = set(range(44, 77))
+    walk = set(cat.walkable_l2)
+    done, unresolved = [], []
+    for y in range(H):
+        xs = np.where(l2[y] != 0)[0]
+        if xs.size == 0:
+            continue
+        # run extremes
+        starts = [int(x) for x in xs if x == 0 or l2[y, x - 1] == 0]
+        ends = [int(x) for x in xs if x == W - 1 or l2[y, x + 1] == 0]
+        for side, x, nx in [("W", x_, x_ - 1) for x_ in starts] + [("E", x_, x_ + 1) for x_ in ends]:
+            if not (0 <= nx < W):
+                continue
+            v = int(l2[y, x])
+            u = int(l1[y, x])
+            if u not in rng_l1 or l2[y, nx] != 0 or int(l1[y, nx]) not in rng_l1:
+                continue                      # not a foot on the S face
+            if v in walk or v in TOP_BAND_IDS or (frozen is not None and frozen[y, x]):
+                continue
+            if u in sface and int(l1[y, nx]) in sface and u in cat.l1_in_l2:
+                done.append((y, x, side, v, u))
+            else:
+                unresolved.append((y, x, side, v, u))
+    for y, x, side, v, u in done:
+        l2[y, x] = cat.l1_in_l2[u]
+    # group into feet (8-connected, same side)
+    cells = {(y, x) for y, x, *_ in done}
+    seen, feet = set(), 0
+    for c in sorted(cells):
+        if c in seen:
+            continue
+        feet += 1
+        st = [c]
+        seen.add(c)
+        while st:
+            cy, cx = st.pop()
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    n = (cy + dy, cx + dx)
+                    if n in cells and n not in seen:
+                        seen.add(n)
+                        st.append(n)
+    return dict(feet=feet, cells=len(done), W=sum(1 for d in done if d[2] == "W"),
+                E=sum(1 for d in done if d[2] == "E"), unresolved=len(unresolved),
+                unresolved_cells=[(y, x, side, v, u) for y, x, side, v, u in unresolved],
+                done=[(y, x, side, v, u) for y, x, side, v, u in done])
+
+
+def apply_l2_patches(l2: np.ndarray, patches: List[dict], walk: Tuple[int, int, int],
+                     touched: Optional[np.ndarray] = None) -> int:
     """Replay his round-6 feathering: where the generated L2 ids (walkable-normalised) equal the
     window he fixed, copy his ids into the cells he changed. Stored ids only; the windows pin the
     wall geometry (a diagonal-flare replaces the square step the floor rule had left)."""
@@ -599,6 +699,8 @@ def apply_l2_patches(l2: np.ndarray, patches: List[dict], walk: Tuple[int, int, 
                 l2[y + dy, x + dx] = int(q["fixed"][dy, dx])
             used[y:y + h, x:x + w] |= q["chg"]
             n += 1
+    if touched is not None:
+        touched |= used
     return n
 
 
@@ -1866,7 +1968,7 @@ EDGE_MARGIN = 3
 
 
 def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, model=None,
-             floor_rule: bool = True) -> dict:
+             floor_rule: bool = True, feather_l1: bool = True) -> dict:
     # Shape/placement stream is independent of part-picking so a seed keeps the
     # same coarse mask and cap position when stamp rules change.
     rng = random.Random(int(seed))
@@ -1946,11 +2048,19 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
     if floor_rule:
         floor_rep = connect_floor_diagonals(l1, l2, octs, cat, rects)
         # round-6: his feathering of the leftover square steps / cleared strips (stored-id patches)
-        floor_rep["feather_patches"] = apply_l2_patches(l2, cat.l2_patches, cat.walkable_l2)
+        touched = np.zeros(l2.shape, dtype=bool)
+        floor_rep["feather_patches"] = apply_l2_patches(l2, cat.l2_patches, cat.walkable_l2, touched)
+        # round-7: L1 wave bands continue into the L2 wall foot (L1 art painted on layer 2)
+        if feather_l1 and cat.l1_in_l2:
+            floor_rep["feather_l1"] = feather_l2_feet_with_l1(l1, l2, cat, touched)
+        else:
+            floor_rep["feather_l1"] = dict(feet=0, cells=0, W=0, E=0, unresolved=0, unresolved_cells=[], done=[])
+        floor_rep["bands"] = l2_band_stats(l2)
     else:
         floor_rep = connect_floor_diagonals(l1.copy(), l2.copy(), [], cat, [])
         floor_rep["rule_off"] = True
         floor_rep["feather_patches"] = 0
+        floor_rep["feather_l1"] = dict(feet=0, cells=0, W=0, E=0, unresolved=0, unresolved_cells=[], done=[])
     l1_cells = int((l1 != 0).sum())
     l2_cells = int((l2 != 0).sum())
     # L2 off-plateau (body only is already constrained; count any L2 on empty L1)
@@ -2097,10 +2207,10 @@ def _grid_contact(items: List[dict], out: Path, cols: int = 6) -> None:
 
 def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
            width: int = DEFAULT_SIZE[0], height: int = DEFAULT_SIZE[1],
-           seed0: int = 4000, contact_copy: Optional[Path] = None, model=None) -> dict:
+           seed0: int = 4000, contact_copy: Optional[Path] = None, model=None, tag: str = "") -> dict:
     cat = build_catalog(root)
     out_dir = Path(out_dir)
-    rdir = out_dir / "round{}".format(round_n)
+    rdir = out_dir / "round{}{}".format(round_n, tag)
     rdir.mkdir(parents=True, exist_ok=True)
     gens = []
     rows = []
@@ -2118,7 +2228,9 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
         fl = g["floor"]
         rows[-1].update(floor_detected=fl["detected"], floor_square_before=fl["square_steps_before"],
                         floor_connectors=fl["connectors"], floor_fixed=fl["fixed"],
-                        floor_unresolved=fl["unresolved"], floor_feather=fl.get("feather_patches", 0))
+                        floor_unresolved=fl["unresolved"], floor_feather=fl.get("feather_patches", 0),
+                        feather_l1_feet=fl["feather_l1"]["feet"], feather_l1_cells=fl["feather_l1"]["cells"],
+                        feather_l1_unresolved=fl["feather_l1"]["unresolved"])
         print("seed {} score {} l1 {} l2 {} caps {} off {} asp {} {} fail {}".format(
             seed, g["score"], g["l1_cells"], g["l2_cells"], g["l2_caps"],
             g["l2_off"], g["aspect"], g["l1_shape"], g["hard_fail"],
@@ -2157,7 +2269,7 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
         if isinstance(d.get("l2_shapes"), list):
             d["l2_shapes"] = ",".join(d["l2_shapes"])
         for k in ("floor_detected", "floor_square_before", "floor_connectors", "floor_fixed", "floor_unresolved",
-                  "floor_feather"):
+                  "floor_feather", "feather_l1_feet", "feather_l1_cells", "feather_l1_unresolved"):
             d[k] = m.get(k)
         d["png"] = m.get("png")
         d["aseprite"] = m.get("aseprite")
@@ -2173,7 +2285,7 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
         "no_hard_fail": sum(1 for m in rows if not m["hard_fail"]),
         "floor": {k: sum(m.get(k, 0) for m in rows) for k in (
             "floor_detected", "floor_square_before", "floor_connectors", "floor_fixed", "floor_unresolved",
-            "floor_feather")},
+            "floor_feather", "feather_l1_feet", "feather_l1_cells", "feather_l1_unresolved")},
         "top": [m["seed"] for m in top],
         "top_shapes": [by_seed[m["seed"]]["l1_shape"] for m in top],
         "missing_cases": dict(all_missing),
@@ -2228,6 +2340,7 @@ def main(argv=None) -> int:
     pe.add_argument("--root", type=Path, default=None)
     pe.add_argument("--out", type=Path, default=Path.home() / "Desktop" / "mappie-eval-main")
     pe.add_argument("--round", type=int, default=2)
+    pe.add_argument("--tag", default="", help="suffix for the round folder, e.g. b -> round7b")
     pe.add_argument("--n", type=int, default=30)
     pe.add_argument("--keep", type=int, default=3)
     pe.add_argument("--width", type=int, default=DEFAULT_SIZE[0])
@@ -2280,7 +2393,7 @@ def main(argv=None) -> int:
             if args.model_tau is not None:
                 model["tau"] = args.model_tau
         evolve(args.root, args.out, args.round, args.n, args.keep,
-               args.width, args.height, args.seed0, args.contact, model=model)
+               args.width, args.height, args.seed0, args.contact, model=model, tag=args.tag)
         return 0
     return 1
 
