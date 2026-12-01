@@ -265,6 +265,7 @@ class Catalog:
     l1_patches: List[dict] = field(default_factory=list)  # learned rewrite rules (round-4 fixes)
     oct: Optional[dict] = None  # learned chamfered-cap grammar, ids already mapped to this tileset
     learned_l2: Dict[int, int] = field(default_factory=dict)  # canonical new-tile id -> tileset id
+    l2_patches: List[dict] = field(default_factory=list)  # round-6 feathering patches (L2, stored ids)
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -346,6 +347,7 @@ def build_catalog(root=None) -> Catalog:
     attach_fix_overrides(cat, root)
     attach_walkable_and_inners(cat)
     attach_learned(cat)
+    attach_learned_r6(cat)
     return cat
 
 
@@ -537,6 +539,65 @@ def apply_l1_patches(l1: np.ndarray, patches: List[dict], trio: Tuple[int, int, 
                 v = int(q["fixed"][dy, dx])
                 l1[y + dy, x + dx] = walkable_at(y + dy, x + dx, trio) if v in WALKABLE_L1 else v
             used[y:y + h, x:x + w] = True
+            n += 1
+    return n
+
+
+LEARNED_R6_NAME = "main_learned_r6.json"
+
+
+def attach_learned_r6(cat: Catalog) -> None:
+    """Round-6 feathering (seed 6018): append his 29 new L2 tiles pixel-exact, load the L2 patches.
+
+    Ids >= 2000 in the json are indices into its own new_tiles list (r4 uses 1000+)."""
+    path = Path(__file__).with_name(LEARNED_R6_NAME)
+    if not path.exists():
+        return
+    d = json.loads(path.read_text())
+    shp = cat.ase.tilesets[1].tiles.shape[1:]
+    tiles = [np.frombuffer(base64.b64decode(t["rgba_b64"]), np.uint8).reshape(shp).copy()
+             for t in d.get("new_tiles", [])]
+    ids = _append_tiles(cat, 1, tiles)
+    for t, i in zip(d.get("new_tiles", []), ids):
+        cat.learned_l2[int(t["id"])] = int(i)
+
+    def m(v: int) -> int:
+        return cat.learned_l2.get(int(v), int(v)) if v >= 2000 else int(v)
+
+    patches = []
+    for q in d.get("l2_patches", []):
+        fx = np.array([[m(v) if v >= 0 else -1 for v in row] for row in q["fixed"]], dtype=np.int64)
+        patches.append(dict(id=q["id"], ctx=np.array(q["ctx"], dtype=np.int64), fixed=fx,
+                            chg=fx >= 0, n=int((fx >= 0).sum())))
+    patches.sort(key=lambda q: (-q["n"], q["id"]))
+    cat.l2_patches = patches
+
+
+def apply_l2_patches(l2: np.ndarray, patches: List[dict], walk: Tuple[int, int, int]) -> int:
+    """Replay his round-6 feathering: where the generated L2 ids (walkable-normalised) equal the
+    window he fixed, copy his ids into the cells he changed. Stored ids only; the windows pin the
+    wall geometry (a diagonal-flare replaces the square step the floor rule had left)."""
+    from numpy.lib.stride_tricks import sliding_window_view
+    if not patches:
+        return 0
+    norm = l2.copy()
+    norm[np.isin(norm, walk)] = walk[0]
+    H, W = l2.shape
+    used = np.zeros((H, W), dtype=bool)
+    n = 0
+    for q in patches:
+        h, w = q["ctx"].shape
+        if h > H or w > W:
+            continue
+        win = sliding_window_view(norm, (h, w))
+        hit = (win == q["ctx"]).all(axis=(2, 3))
+        for y, x in zip(*np.where(hit)):
+            y, x = int(y), int(x)
+            if (used[y:y + h, x:x + w] & q["chg"]).any():
+                continue
+            for dy, dx in zip(*np.where(q["chg"])):
+                l2[y + dy, x + dx] = int(q["fixed"][dy, dx])
+            used[y:y + h, x:x + w] |= q["chg"]
             n += 1
     return n
 
@@ -1884,9 +1945,12 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
     # floor rule: L2 floor meets L1 floor -> 45 deg connector, then validate
     if floor_rule:
         floor_rep = connect_floor_diagonals(l1, l2, octs, cat, rects)
+        # round-6: his feathering of the leftover square steps / cleared strips (stored-id patches)
+        floor_rep["feather_patches"] = apply_l2_patches(l2, cat.l2_patches, cat.walkable_l2)
     else:
         floor_rep = connect_floor_diagonals(l1.copy(), l2.copy(), [], cat, [])
         floor_rep["rule_off"] = True
+        floor_rep["feather_patches"] = 0
     l1_cells = int((l1 != 0).sum())
     l2_cells = int((l2 != 0).sum())
     # L2 off-plateau (body only is already constrained; count any L2 on empty L1)
@@ -2054,7 +2118,7 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
         fl = g["floor"]
         rows[-1].update(floor_detected=fl["detected"], floor_square_before=fl["square_steps_before"],
                         floor_connectors=fl["connectors"], floor_fixed=fl["fixed"],
-                        floor_unresolved=fl["unresolved"])
+                        floor_unresolved=fl["unresolved"], floor_feather=fl.get("feather_patches", 0))
         print("seed {} score {} l1 {} l2 {} caps {} off {} asp {} {} fail {}".format(
             seed, g["score"], g["l1_cells"], g["l2_cells"], g["l2_caps"],
             g["l2_off"], g["aspect"], g["l1_shape"], g["hard_fail"],
@@ -2092,7 +2156,8 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
         d = {k: m[k] for k in COLS if k in m}
         if isinstance(d.get("l2_shapes"), list):
             d["l2_shapes"] = ",".join(d["l2_shapes"])
-        for k in ("floor_detected", "floor_square_before", "floor_connectors", "floor_fixed", "floor_unresolved"):
+        for k in ("floor_detected", "floor_square_before", "floor_connectors", "floor_fixed", "floor_unresolved",
+                  "floor_feather"):
             d[k] = m.get(k)
         d["png"] = m.get("png")
         d["aseprite"] = m.get("aseprite")
@@ -2107,7 +2172,8 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
         "zero_red": n,  # assembler only stamps his tiles
         "no_hard_fail": sum(1 for m in rows if not m["hard_fail"]),
         "floor": {k: sum(m.get(k, 0) for m in rows) for k in (
-            "floor_detected", "floor_square_before", "floor_connectors", "floor_fixed", "floor_unresolved")},
+            "floor_detected", "floor_square_before", "floor_connectors", "floor_fixed", "floor_unresolved",
+            "floor_feather")},
         "top": [m["seed"] for m in top],
         "top_shapes": [by_seed[m["seed"]]["l1_shape"] for m in top],
         "missing_cases": dict(all_missing),
