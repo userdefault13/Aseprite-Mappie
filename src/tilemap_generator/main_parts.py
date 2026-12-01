@@ -1684,7 +1684,7 @@ DEFAULT_SIZE = (80, 52)  # tiles (W, H) — large enough for long ranges
 EDGE_MARGIN = 3
 
 
-def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> dict:
+def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, model=None) -> dict:
     # Shape/placement stream is independent of part-picking so a seed keeps the
     # same coarse mask and cap position when stamp rules change.
     rng = random.Random(int(seed))
@@ -1739,7 +1739,19 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
     _apply_l1_unotch(l1, mask, ox, oy, cat, missing)
     _paint_walkable(l1, cat.walkable_l1, only={15, 16, 101})
     # round-4 hand fixes (concave junctions / V-notches / inner corners), replayed on L1
+    l1_pre = l1.copy() if model is not None else None
     n_l1_patches = apply_l1_patches(l1, cat.l1_patches, cat.walkable_l1)
+    n_l1_model = 0
+    if model is not None:
+        # optional learned next-tile pass (GDC-8). Rules stay hard: exact patch replays win,
+        # the model only touches cells outside them and only with legal, already-seen swaps.
+        from . import main_model as mmod
+        fired = mmod.norm_ids(l1) != mmod.norm_ids(l1_pre)
+        cand, _n = mmod.correct_l1(l1_pre, model, trio=cat.walkable_l1,
+                                   frozen=mmod._dilate(fired), legal_ref=l1)
+        take = (cand != l1_pre) & ~fired
+        l1[take] = cand[take]
+        n_l1_model = int(take.sum())
     # octagon cap fills use the 3-wide walkable phase too
     _paint_walkable(l2, cat.walkable_l2, only=set(cat.walkable_l2))
     l1_cells = int((l1 != 0).sum())
@@ -1790,6 +1802,7 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> d
         "missing": dict(missing),
         "aspect": round(float(aspect), 2),
         "l1_patches": int(n_l1_patches),
+        "l1_model_changes": int(n_l1_model),
     }
 
 
@@ -1886,7 +1899,7 @@ def _grid_contact(items: List[dict], out: Path, cols: int = 6) -> None:
 
 def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
            width: int = DEFAULT_SIZE[0], height: int = DEFAULT_SIZE[1],
-           seed0: int = 4000, contact_copy: Optional[Path] = None) -> dict:
+           seed0: int = 4000, contact_copy: Optional[Path] = None, model=None) -> dict:
     cat = build_catalog(root)
     out_dir = Path(out_dir)
     rdir = out_dir / "round{}".format(round_n)
@@ -1896,7 +1909,7 @@ def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
     all_missing: Counter = Counter()
     for i in range(n):
         seed = int(seed0) + i
-        g = generate(cat, seed, (width, height))
+        g = generate(cat, seed, (width, height), model=model)
         gens.append(g)
         all_missing.update(g["missing"])
         rows.append({k: g[k] for k in (
@@ -2011,6 +2024,10 @@ def main(argv=None) -> int:
     pe.add_argument("--height", type=int, default=DEFAULT_SIZE[1])
     pe.add_argument("--seed0", type=int, default=4000)
     pe.add_argument("--contact", type=Path, default=None)
+    pe.add_argument("--model", type=Path, default=None,
+                    help="optional learned L1 next-tile model (.npz from main_model train)")
+    pe.add_argument("--model-tau", type=float, default=None,
+                    help="override the model's confidence gate (default: value stored in the .npz)")
     args = p.parse_args(argv)
     if args.cmd == "preview":
         cat = build_catalog(args.root)
@@ -2031,8 +2048,14 @@ def main(argv=None) -> int:
         print(json.dumps(selftest(cat), indent=1))
         return 0
     if args.cmd == "evolve":
+        model = None
+        if args.model:
+            from . import main_model as mmod
+            model = mmod.load_model(args.model)
+            if args.model_tau is not None:
+                model["tau"] = args.model_tau
         evolve(args.root, args.out, args.round, args.n, args.keep,
-               args.width, args.height, args.seed0, args.contact)
+               args.width, args.height, args.seed0, args.contact, model=model)
         return 0
     return 1
 

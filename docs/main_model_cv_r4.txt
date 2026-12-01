@@ -1,0 +1,26 @@
+fold 0 done (13s, device mps)
+fold 1 done (23s, device mps)
+fold 2 done (33s, device mps)
+fold 3 done (44s, device mps)
+fold 4 done (54s, device mps)
+identity           acc 0.99557 recovery   0/553 = 0.0%  false_changes 0
+rules              acc 0.99755 recovery 271/553 = 49.0%  false_changes 24
+model_argmax       acc 0.99591 recovery 334/553 = 60.4%  false_changes 292
+model@0.5          acc 0.99619 recovery 272/553 = 49.2%  false_changes 194
+rules+model@0.5    acc 0.99671 recovery 314/553 = 56.8%  false_changes 172
+model@0.8          acc 0.99686 recovery 250/553 = 45.2%  false_changes 89
+rules+model@0.8    acc 0.99736 recovery 312/553 = 56.4%  false_changes 89
+model@0.9          acc 0.99687 recovery 224/553 = 40.5%  false_changes 61
+rules+model@0.9    acc 0.99740 recovery 298/553 = 53.9%  false_changes 70
+model@0.95         acc 0.99685 recovery 198/553 = 35.8%  false_changes 38
+rules+model@0.95   acc 0.99752 recovery 294/553 = 53.2%  false_changes 50
+model@0.98         acc 0.99675 recovery 170/553 = 30.7%  false_changes 22
+rules+model@0.98   acc 0.99759 recovery 289/553 = 52.3%  false_changes 37
+model@0.995        acc 0.99653 recovery 134/553 = 24.2%  false_changes 14
+rules+model@0.995  acc 0.99761 recovery 287/553 = 51.9%  false_changes 32
+
+# 5-fold leave-seeds-out over 30 round-4 maps (553 changed L1 cells, 124,800 cells), pooled held-out.
+# rules = patches mined from the training seeds only, replayed by apply_l1_patches.
+# rules+model = rules win where they fire; model (gated at tau, legality filters) fills elsewhere.
+# Final model: w_changed=8, 60 epochs, tau default 0.95, ~120k params, 468 KB.
+# Run: PYTHONPATH=src .venv-torch/bin/python -m tilemap_generator.main_model cv --data <gdc8_round4_fixed>

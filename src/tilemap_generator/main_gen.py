@@ -888,6 +888,10 @@ def main(argv=None) -> int:
     pe.add_argument("--height", type=int, default=DEFAULT_SIZE[1])
     pe.add_argument("--seed0", type=int, default=1000)
     pe.add_argument("--root", type=Path, default=None)
+    pe.add_argument("--model", type=Path, default=None,
+                    help="optional learned L1 next-tile model (.npz from main_model train); round 2+")
+    pe.add_argument("--model-tau", type=float, default=None,
+                    help="override the model's confidence gate")
     pe.add_argument("--contact", type=Path, default=None,
                     help="optional extra contact-sheet path (round 2+)")
     pp = sub.add_parser("parts-preview", help="label each catalog part and write previews")
@@ -946,6 +950,11 @@ def main(argv=None) -> int:
                       keep=args.keep, width=args.width, height=args.height, seed0=args.seed0)
             if args.contact:
                 kw["contact_copy"] = args.contact
+            if args.model:
+                from tilemap_generator import main_model as mmod
+                kw["model"] = mmod.load_model(args.model)
+                if args.model_tau is not None:
+                    kw["model"]["tau"] = args.model_tau
             # default size is larger than r1 diamonds
             if args.width == DEFAULT_SIZE[0] and args.height == DEFAULT_SIZE[1]:
                 kw["width"], kw["height"] = mp.DEFAULT_SIZE
