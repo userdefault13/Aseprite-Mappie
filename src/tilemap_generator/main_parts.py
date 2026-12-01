@@ -1,0 +1,1378 @@
+"""Mountain parts catalog + bitmask assembler (Julius 2026-11-30 file).
+
+The file is a parts catalog, not example maps. Each 4-connected block of
+nonempty stored tile indices is one part. Core roles were taken from the
+exploded 3x3 on each layer and from exact-ID placement into his assemblies.
+L2 #06 is the SW outer corner (his red box).
+
+Alignment, from those assemblies:
+
+L1 pitch 2. NW/NE 5x4, N edge 2x2, W/E 3x2, SW/SE 4x6, S face 2x5.
+NW is 1 tile wider than SW, so a range has one more S unit than N units.
+S faces sit 1 tile below the top of SW/SE. Mid W/E/fill are 2 tiles tall.
+A solid rectangle is width=10+2*n_n, height=10+2*n_mid.
+
+L2 pitch 4. NW/NE 5x3, N 4x3, W/E 5x4, SW/SE 5x9, S 4x9.
+n_s == n_n. A solid rectangle is width=10+4*n_n, height=12+4*n_mid.
+No standalone L2 interior fill: wide+tall caps would leave a mid gap, so
+generated L2 ranges are wide-and-short (n_mid=0) or narrow-and-tall (n_n=0).
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from tilemap_generator.ase_tilemap import AseFile, read
+from tilemap_generator import main_autotile as at
+from tilemap_generator import main_gen as mg
+
+REF_CANDIDATES = (
+    "mountain_parts_2026-11-30b.aseprite",
+    "julius_main_tileset_2026-11-30.aseprite",
+)
+
+# 4-neighbor bits: N=1 E=2 S=4 W=8
+NBIT, EBIT, SBIT, WBIT = 1, 2, 4, 8
+MASK_NW, MASK_NE, MASK_SW, MASK_SE = 6, 12, 3, 9   # S|E, S|W, N|E, N|W
+MASK_N, MASK_E, MASK_S, MASK_W = 14, 13, 11, 7
+MASK_FILL = 15
+MASK_THIN_EW, MASK_THIN_NS = 10, 5
+
+# role -> human label for previews
+L1_ROLES = {
+    0: "NW outer",
+    1: "N edge",
+    2: "NE outer",
+    3: "assembly (hole)",
+    4: "assembly (plus-hole)",
+    5: "fill (plus sample)",
+    6: "W edge",
+    7: "E edge",
+    8: "SW outer",
+    9: "SE outer",
+    10: "S face (2-pitch)",
+    11: "45 SE-facing",
+    12: "45 SW-facing",
+    13: "N edge",
+    14: "S face",
+    15: "compound 45 pair",
+    16: "45 SW-facing",
+    17: "45 NE-facing",
+    18: "compound 45 pair",
+    19: "S face",
+    20: "N edge",
+    21: "fill strip",
+    22: "W edge",
+    23: "W edge",
+    24: "E edge",
+    25: "E edge",
+    26: "45 thin",
+    27: "S face",
+    28: "45 thin",
+    29: "45 NW-facing",
+    30: "inner NW (45 cut)",
+    31: "inner NE (45 cut)",
+    32: "45 NE-facing",
+    33: "S face",
+    34: "S face",
+    35: "N edge",
+    36: "N edge",
+    37: "45 SW jog",
+    38: "S face",
+    39: "45 SE jog",
+    40: "E edge",
+    41: "W edge",
+}
+
+L2_ROLES = {
+    0: "assembly (full cap)",
+    1: "NW outer",
+    2: "N edge",
+    3: "NE outer",
+    4: "W edge",
+    5: "E edge",
+    6: "SW outer",          # Julius's red box
+    7: "S face",
+    8: "SE outer",
+    9: "assembly (U)",
+    10: "bent W wall",
+    11: "assembly (N V-notch)",
+    12: "bent E wall",
+    13: "45 W stairs",
+    14: "45 E stairs",
+    15: "thin vertical",
+    16: "S face",
+    17: "thin vertical",
+    18: "thin vertical",
+    19: "thin vertical",
+    20: "45 SW stairs",
+    21: "S face",
+    22: "45 SE stairs",
+    23: "assembly (N peak)",
+    24: "assembly (large U)",
+}
+
+ROLE_COLOR = {
+    "NW outer": (80, 180, 255),
+    "NE outer": (80, 180, 255),
+    "SW outer": (255, 80, 80),
+    "SE outer": (255, 80, 80),
+    "N edge": (120, 220, 120),
+    "S face": (255, 180, 60),
+    "S face (2-pitch)": (255, 180, 60),
+    "W edge": (200, 140, 255),
+    "E edge": (200, 140, 255),
+    "fill (plus sample)": (220, 200, 80),
+    "fill strip": (220, 200, 80),
+    "inner NW (45 cut)": (255, 120, 200),
+    "inner NE (45 cut)": (255, 120, 200),
+}
+
+
+def _role_color(name: str) -> Tuple[int, int, int]:
+    if name in ROLE_COLOR:
+        return ROLE_COLOR[name]
+    if name.startswith("assembly"):
+        return (160, 160, 160)
+    if name.startswith("45") or name.startswith("bent") or name.startswith("compound") or name.startswith("thin"):
+        return (100, 200, 200)
+    return (220, 220, 220)
+
+
+def _font(size: int):
+    for p in (
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+        "/System/Library/Fonts/Supplemental/Courier New.ttf",
+        "/Library/Fonts/Arial.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ):
+        if Path(p).is_file():
+            try:
+                return ImageFont.truetype(p, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def ref_file(root=None) -> Path:
+    root = at._root(root)
+    ref = root / "assets" / "reference"
+    for name in REF_CANDIDATES:
+        p = ref / name
+        if p.is_file():
+            return p
+    # box analysis copies
+    for p in (
+        Path("/workspace/mappie/ref/mountain_parts_2026-11-30b.aseprite"),
+        Path("/workspace/mappie/ref/julius_main_tileset_2026-11-30.aseprite"),
+    ):
+        if p.is_file():
+            return p
+    raise FileNotFoundError("mountain parts .aseprite not found under {}".format(ref))
+
+
+def load_catalog_ase(root=None) -> AseFile:
+    return read(ref_file(root))
+
+
+# ---------------------------------------------------------------------------
+# segmentation
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Part:
+    index: int
+    level: str
+    x: int
+    y: int
+    ids: np.ndarray  # (h, w), 0 = empty within bbox
+    role: str
+    n: int
+
+    @property
+    def w(self) -> int:
+        return int(self.ids.shape[1])
+
+    @property
+    def h(self) -> int:
+        return int(self.ids.shape[0])
+
+
+def segment_layer(ids: np.ndarray, level: str, roles: Dict[int, str]) -> List[Part]:
+    H, W = ids.shape
+    seen = np.zeros((H, W), dtype=bool)
+    out: List[Part] = []
+    for y in range(H):
+        for x in range(W):
+            if ids[y, x] == 0 or seen[y, x]:
+                continue
+            st = [(y, x)]
+            seen[y, x] = True
+            cells = []
+            while st:
+                cy, cx = st.pop()
+                cells.append((cy, cx))
+                for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    ny, nx = cy + dy, cx + dx
+                    if 0 <= ny < H and 0 <= nx < W and ids[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        st.append((ny, nx))
+            ys = [c[0] for c in cells]
+            xs = [c[1] for c in cells]
+            y0, x0, y1, x1 = min(ys), min(xs), max(ys) + 1, max(xs) + 1
+            block = np.zeros((y1 - y0, x1 - x0), dtype=ids.dtype)
+            for cy, cx in cells:
+                block[cy - y0, cx - x0] = ids[cy, cx]
+            i = len(out)
+            out.append(Part(
+                index=i, level=level, x=x0, y=y0, ids=block,
+                role=roles.get(i, "unlabeled"), n=len(cells),
+            ))
+    return out
+
+
+@dataclass
+class Catalog:
+    ase: AseFile
+    l1: List[Part]
+    l2: List[Part]
+    l1_cel: np.ndarray
+    l2_cel: np.ndarray
+    l1_ox: int  # cel origin in tiles
+    l1_oy: int
+    l2_ox: int
+    l2_oy: int
+    # assembler pools (lists of id blocks)
+    pools: Dict[str, Dict[str, List[np.ndarray]]] = field(default_factory=dict)
+
+    def parts(self, level: str) -> List[Part]:
+        return self.l1 if level == "l1" else self.l2
+
+
+def _split_h(block: np.ndarray, unit: int) -> List[np.ndarray]:
+    h, w = block.shape
+    if w % unit != 0:
+        return [block]
+    return [block[:, i: i + unit].copy() for i in range(0, w, unit)]
+
+
+def _split_v(block: np.ndarray, unit: int) -> List[np.ndarray]:
+    h, w = block.shape
+    if h % unit != 0:
+        return [block]
+    return [block[i: i + unit, :].copy() for i in range(0, h, unit)]
+
+
+def build_catalog(root=None) -> Catalog:
+    ase = load_catalog_ase(root)
+    c1, c2 = ase.cels[0], ase.cels[1]
+    tw, th = ase.tilesets[0].tile_w, ase.tilesets[0].tile_h
+    l1 = segment_layer(c1.ids, "l1", L1_ROLES)
+    l2 = segment_layer(c2.ids, "l2", L2_ROLES)
+    cat = Catalog(
+        ase=ase, l1=l1, l2=l2,
+        l1_cel=c1.ids, l2_cel=c2.ids,
+        l1_ox=c1.x // tw, l1_oy=c1.y // th,
+        l2_ox=c2.x // tw, l2_oy=c2.y // th,
+    )
+    # pools of stampable atomic blocks
+    def by_role(parts, *names):
+        return [p.ids for p in parts if p.role in names]
+
+    l1_n = by_role(l1, "N edge")
+    l1_s = []
+    for p in l1:
+        if p.role == "S face" and p.w == 2 and p.h == 5:
+            l1_s.append(p.ids)
+        elif p.role == "S face (2-pitch)" and p.w == 4 and p.h == 5:
+            l1_s.extend(_split_h(p.ids, 2))
+    l1_w = by_role(l1, "W edge")
+    l1_e = by_role(l1, "E edge")
+    l1_fill = []
+    for p in l1:
+        if p.role == "fill strip" and p.h == 2:
+            l1_fill.extend(_split_h(p.ids, 2))
+    cat.pools = {
+        "l1": {
+            "NW": by_role(l1, "NW outer"),
+            "NE": by_role(l1, "NE outer"),
+            "SW": by_role(l1, "SW outer"),
+            "SE": by_role(l1, "SE outer"),
+            "N": l1_n,
+            "S": l1_s,
+            "W": l1_w,
+            "E": l1_e,
+            "FILL": l1_fill,
+        },
+        "l2": {
+            "NW": by_role(l2, "NW outer"),
+            "NE": by_role(l2, "NE outer"),
+            "SW": by_role(l2, "SW outer"),
+            "SE": by_role(l2, "SE outer"),
+            "N": by_role(l2, "N edge"),
+            "S": by_role(l2, "S face"),
+            "W": by_role(l2, "W edge"),
+            "E": by_role(l2, "E edge"),
+            "FILL": [],  # none at pitch 4
+        },
+    }
+    return cat
+
+
+# ---------------------------------------------------------------------------
+# labeled previews
+# ---------------------------------------------------------------------------
+
+def _render_cel(ts, ids, scale: int, bg=(40, 42, 48, 255)) -> np.ndarray:
+    th, tw = ts.tile_h, ts.tile_w
+    H, W = ids.shape
+    img = np.empty((H * th, W * tw, 4), np.uint8)
+    img[:, :] = bg
+    # faint checker on empty
+    for r in range(H):
+        for c in range(W):
+            t = int(ids[r, c])
+            y, x = r * th, c * tw
+            if t:
+                tile = ts.tiles[t]
+                a = tile[:, :, 3:4].astype(np.float32) / 255.0
+                patch = img[y: y + th, x: x + tw]
+                patch[:] = (patch.astype(np.float32) * (1 - a) + tile.astype(np.float32) * a).astype(np.uint8)
+            else:
+                if (r + c) & 1:
+                    img[y: y + th, x: x + tw, :3] = (36, 38, 44)
+    if scale != 1:
+        img = np.repeat(np.repeat(img, scale, 0), scale, 1)
+    return img
+
+
+def render_parts_preview(cat: Catalog, level: str, scale: int = 3) -> Image.Image:
+    parts = cat.parts(level)
+    ts = cat.ase.tilesets[0 if level == "l1" else 1]
+    ids = cat.l1_cel if level == "l1" else cat.l2_cel
+    tw, th = ts.tile_w, ts.tile_h
+    pad = 28  # pixels at output scale, for labels above the top row
+    base = _render_cel(ts, ids, scale=scale)
+    H, W = base.shape[0] + pad, base.shape[1] + pad * 2
+    canvas = Image.new("RGBA", (W, H), (28, 30, 34, 255))
+    canvas.paste(Image.fromarray(base), (pad, pad))
+    d = ImageDraw.Draw(canvas)
+    font = _font(max(11, 7 + scale))
+    font_sm = _font(max(10, 6 + scale))
+    # boxes in cel-local tile coords
+    for p in parts:
+        x0 = pad + p.x * tw * scale
+        y0 = pad + p.y * th * scale
+        x1 = x0 + p.w * tw * scale - 1
+        y1 = y0 + p.h * th * scale - 1
+        col = _role_color(p.role)
+        d.rectangle([x0, y0, x1, y1], outline=col + (255,), width=max(1, scale // 2))
+        label = "#{:02d} {}".format(p.index, p.role)
+        # place label just above the box when there is room, else inside
+        ty = y0 - 13 if y0 >= pad else y0 + 2
+        tx = x0 + 2
+        # background strip
+        try:
+            bb = d.textbbox((tx, ty), label, font=font_sm)
+        except Exception:
+            bb = (tx, ty, tx + 8 * len(label), ty + 12)
+        d.rectangle([bb[0] - 1, bb[1] - 1, bb[2] + 1, bb[3] + 1], fill=(0, 0, 0, 200))
+        d.text((tx, ty), label, fill=col + (255,), font=font_sm)
+    title = "{} parts  ({})  {} blocks".format(
+        level.upper(), "Layer 1 / tileset 0" if level == "l1" else "Layer 2 / tileset 1",
+        len(parts),
+    )
+    d.text((pad, 4), title, fill=(240, 240, 240, 255), font=font)
+    return canvas.convert("RGB")
+
+
+def write_previews(cat: Catalog, out_l1: Path, out_l2: Path) -> None:
+    render_parts_preview(cat, "l1", scale=3).save(out_l1)
+    render_parts_preview(cat, "l2", scale=2).save(out_l2)
+
+
+# ---------------------------------------------------------------------------
+# stamping / assembler
+# ---------------------------------------------------------------------------
+
+def stamp(dst: np.ndarray, block: np.ndarray, ty: int, tx: int,
+          empty_overwrite: bool = False) -> None:
+    """Stamp nonempty tiles of `block` at (ty, tx). Clips to dst."""
+    if block is None:
+        return
+    h, w = block.shape
+    H, W = dst.shape
+    src_y0 = 0 if ty >= 0 else -ty
+    src_x0 = 0 if tx >= 0 else -tx
+    dst_y0 = max(ty, 0)
+    dst_x0 = max(tx, 0)
+    dst_y1 = min(ty + h, H)
+    dst_x1 = min(tx + w, W)
+    if dst_y1 <= dst_y0 or dst_x1 <= dst_x0:
+        return
+    src = block[src_y0: src_y0 + (dst_y1 - dst_y0), src_x0: src_x0 + (dst_x1 - dst_x0)]
+    patch = dst[dst_y0: dst_y1, dst_x0: dst_x1]
+    if empty_overwrite:
+        patch[:] = src
+    else:
+        nz = src != 0
+        patch[nz] = src[nz]
+
+
+def _pick(pool: List[np.ndarray], rng: random.Random) -> Optional[np.ndarray]:
+    if not pool:
+        return None
+    return pool[rng.randrange(len(pool))]
+
+
+def _fill_unit(pool: List[np.ndarray], rng: random.Random, even: bool = True) -> Optional[np.ndarray]:
+    """2x2 fill. `even` picks a phase of the 15/16 checker (row0 starts 16 or 15)."""
+    if not pool:
+        return None
+    # all units from the strip already share one phase; flip if needed
+    block = pool[rng.randrange(len(pool))].copy()
+    if not even:
+        # swap 15/16 if those are the tiles, else leave
+        a, b = 15, 16
+        swapped = block.copy()
+        swapped[block == a] = b
+        swapped[block == b] = a
+        # only swap if both appear
+        if a in block or b in block:
+            block = swapped
+    return block
+
+
+# --- L1 rectangle + mask assembler -----------------------------------------
+
+L1_MIN_W, L1_MIN_H = 5, 5  # coarse cells; 10x10 tiles
+L2_MIN_W, L2_MIN_H = 3, 3  # coarse; 10+4*(w-3) wide? L2: n_n=Wc-? width=10+4*n_n so n_n=0 -> 10 tiles = how many coarse at pitch 4? 10/4 = 2.5. Use tile-rect API instead of "min 5".
+
+
+def stamp_l1_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
+                  x0: int, y0: int, n_n: int, n_mid: int,
+                  rng: random.Random, missing: Counter) -> Tuple[int, int]:
+    """Stamp one solid L1 rectangle. Returns (width, height) in tiles."""
+    n_n = max(0, n_n)
+    n_mid = max(0, n_mid)
+    wtot = 10 + 2 * n_n
+    htot = 10 + 2 * n_mid
+
+    def P(name):
+        b = _pick(pools.get(name, []), rng)
+        if b is None:
+            missing["l1:missing_part:" + name] += 1
+        return b
+
+    stamp(dst, P("NW"), y0, x0)
+    stamp(dst, P("NE"), y0, x0 + 5 + 2 * n_n)
+    for i in range(n_n):
+        stamp(dst, P("N"), y0, x0 + 5 + 2 * i)
+        fu = _pick(pools.get("FILL", []), rng)
+        if fu is not None:
+            stamp(dst, fu, y0 + 2, x0 + 5 + 2 * i)
+        else:
+            missing["l1:missing_part:FILL"] += 1
+    for j in range(n_mid):
+        yy = y0 + 4 + 2 * j
+        stamp(dst, P("W"), yy, x0)
+        stamp(dst, P("E"), yy, x0 + wtot - 3)
+        for i in range(n_n + 2):
+            fu = _pick(pools.get("FILL", []), rng)
+            if fu is not None:
+                stamp(dst, fu, yy, x0 + 3 + 2 * i)
+            else:
+                missing["l1:missing_part:FILL"] += 1
+    ys = y0 + 4 + 2 * n_mid
+    stamp(dst, P("SW"), ys, x0)
+    stamp(dst, P("SE"), ys, x0 + wtot - 4)
+    for i in range(n_n + 1):
+        stamp(dst, P("S"), ys + 1, x0 + 4 + 2 * i)
+    # plug corner-hole / S-shoulder cells that the parts leave empty
+    fu = _pick(pools.get("FILL", []), rng)
+    if fu is not None:
+        # NW bottom-right empty + NE bottom-left empty at y0+3
+        stamp(dst, fu[:1, :1] if fu.shape[0] else fu, y0 + 3, x0 + 4)
+        stamp(dst, fu[:1, 1:2] if fu.shape[1] > 1 else fu[:1, :1], y0 + 3, x0 + 5 + 2 * n_n)
+        # S shoulder (top row of S band, between SW and SE) if no mid that covers it
+        # mid last pixel row is y0+3+2*n_mid; S band starts at ys = y0+4+2*n_mid
+        # always plug ys, x0+4 .. for n_n+1 units (SW ends at x0+3, SE starts at wtot-4)
+        for i in range(n_n + 1):
+            fu2 = _pick(pools.get("FILL", []), rng)
+            if fu2 is not None:
+                stamp(dst, fu2[:1, :], ys, x0 + 4 + 2 * i)
+    return wtot, htot
+
+
+def stamp_l2_rect(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
+                  x0: int, y0: int, n_n: int, n_mid: int,
+                  rng: random.Random, missing: Counter) -> Tuple[int, int]:
+    n_n = max(0, n_n)
+    n_mid = max(0, n_mid)
+    wtot = 10 + 4 * n_n
+    htot = 12 + 4 * n_mid
+    # wide + tall would leave a mid interior with no fill part
+    if n_n > 0 and n_mid > 0:
+        missing["l2:no_fill_part (wide+tall; using n_mid=0 ridge)"] += 1
+        n_mid = 0
+        htot = 12
+
+    def P(name):
+        b = _pick(pools.get(name, []), rng)
+        if b is None:
+            missing["l2:missing_part:" + name] += 1
+        return b
+
+    stamp(dst, P("NW"), y0, x0)
+    stamp(dst, P("NE"), y0, x0 + 5 + 4 * n_n)
+    for i in range(n_n):
+        stamp(dst, P("N"), y0, x0 + 5 + 4 * i)
+    for j in range(n_mid):
+        yy = y0 + 3 + 4 * j
+        stamp(dst, P("W"), yy, x0)
+        stamp(dst, P("E"), yy, x0 + wtot - 5)
+        # n_n==0 here (guarded): W 5 + E 5 = 10, no interior gap
+    ys = y0 + 3 + 4 * n_mid
+    stamp(dst, P("SW"), ys, x0)
+    stamp(dst, P("SE"), ys, x0 + wtot - 5)
+    for i in range(n_n):
+        stamp(dst, P("S"), ys, x0 + 5 + 4 * i)
+    return wtot, htot
+
+
+def _h_runs(row: np.ndarray) -> List[Tuple[int, int]]:
+    """Inclusive [x0, x1] runs of True in a 1d bool array."""
+    runs = []
+    x = 0
+    n = row.shape[0]
+    while x < n:
+        if not row[x]:
+            x += 1
+            continue
+        x0 = x
+        while x < n and row[x]:
+            x += 1
+        runs.append((x0, x - 1))
+    return runs
+
+
+def _v_runs(col: np.ndarray) -> List[Tuple[int, int]]:
+    return _h_runs(col)
+
+
+def _open_min(mask: np.ndarray, min_w: int, min_h: int) -> np.ndarray:
+    """Drop components / shrink until every h-run is >=min_w and v-run >=min_h."""
+    m = np.asarray(mask, dtype=bool).copy()
+    H, W = m.shape
+    changed = True
+    while changed:
+        changed = False
+        for y in range(H):
+            for x0, x1 in _h_runs(m[y]):
+                if x1 - x0 + 1 < min_w:
+                    m[y, x0: x1 + 1] = False
+                    changed = True
+        for x in range(W):
+            for y0, y1 in _v_runs(m[:, x]):
+                if y1 - y0 + 1 < min_h:
+                    m[y0: y1 + 1, x] = False
+                    changed = True
+    return m
+
+
+def stamp_l1_mask(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
+                  mask: np.ndarray, ox: int, oy: int,
+                  rng: random.Random, missing: Counter) -> None:
+    """Stamp an L1 occupancy mask at coarse pitch 2, min run 5x5.
+
+    Column/row runs with length >= 5 use the rectangle alignment locally.
+    Concave / inner-corner cells (4-cardinals set, diagonal empty) have no
+    standalone 90-degree inner part; they receive fill (fallback).
+    """
+    m = _open_min(mask, L1_MIN_W, L1_MIN_H)
+    if not m.any():
+        missing["l1:mask_empty_after_open"] += 1
+        return
+    H, W = m.shape
+
+    def occ(y, x):
+        return 0 <= y < H and 0 <= x < W and bool(m[y, x])
+
+    def P(name):
+        b = _pick(pools.get(name, []), rng)
+        if b is None:
+            missing["l1:missing_part:" + name] += 1
+        return b
+
+    # vertical run lookup per cell
+    run_of = {}  # (y,x) -> (y0,y1)
+    for x in range(W):
+        for y0, y1 in _v_runs(m[:, x]):
+            for y in range(y0, y1 + 1):
+                run_of[(y, x)] = (y0, y1)
+
+    # N rims: cells at the top of a v-run, grouped by y0, then h-runs
+    n_cells = np.zeros_like(m)
+    s_cells = np.zeros_like(m)
+    for (y, x), (y0, y1) in run_of.items():
+        if y == y0:
+            n_cells[y, x] = True
+        if y == y1:  # mark the start row of the S band: y1-2
+            pass
+        if y == y1 - 2 or (y == y0 and y1 - y0 + 1 >= 5 and y == (y1 - 2)):
+            s_cells[y1 - 2, x] = True
+
+    # Mid W/E/fill: rows y0+2 .. y1-3 inclusive
+    for x in range(W):
+        for y0, y1 in _v_runs(m[:, x]):
+            L = y1 - y0 + 1
+            if L < L1_MIN_H:
+                missing["l1:short_v_run<5"] += 1
+                continue
+            n_mid = L - 5
+            for j in range(n_mid):
+                cy = y0 + 2 + j
+                yy = oy + cy * 2
+                # W/E and fill are done per horizontal mid run, not here
+            # recorded via mid_rows
+    mid = np.zeros_like(m)
+    for x in range(W):
+        for y0, y1 in _v_runs(m[:, x]):
+            if y1 - y0 + 1 < L1_MIN_H:
+                continue
+            mid[y0 + 2: y1 - 1, x] = True  # y1-2 is S-band start, exclude y1-2 and below
+
+    # mid h-runs
+    for cy in range(H):
+        if not mid[cy].any():
+            continue
+        yy = oy + cy * 2
+        for x0, x1 in _h_runs(mid[cy]):
+            w = x1 - x0 + 1
+            # a mid run can be narrower than 5 if a jog clips a row; still stamp W/E/fill
+            tx = ox + x0 * 2
+            wtot = 2 * w
+            stamp(dst, P("W"), yy, tx)
+            if wtot >= 3:
+                stamp(dst, P("E"), yy, tx + wtot - 3)
+            # fill from +3, 2-wide, while end <= wtot-3
+            # number of units = max(0, (wtot-6)/2)
+            nfill = max(0, (wtot - 6) // 2)
+            for i in range(nfill):
+                fu = _pick(pools.get("FILL", []), rng)
+                if fu is None:
+                    missing["l1:missing_part:FILL"] += 1
+                else:
+                    stamp(dst, fu, yy, tx + 3 + 2 * i)
+            if nfill == 0 and w >= 2:
+                # narrow mid: plug what we can between W and E
+                missing["l1:narrow_mid_run (fill skipped, W/E only)"] += 1
+
+    # N rims
+    for cy in range(H):
+        if not n_cells[cy].any():
+            continue
+        y0t = oy + cy * 2
+        for x0, x1 in _h_runs(n_cells[cy]):
+            w = x1 - x0 + 1
+            if w < L1_MIN_W:
+                missing["l1:short_N_run<5 (skipped; no thin endcap part)"] += 1
+                continue
+            n_n = w - 5
+            tx = ox + x0 * 2
+            stamp(dst, P("NW"), y0t, tx)
+            stamp(dst, P("NE"), y0t, tx + 5 + 2 * n_n)
+            for i in range(n_n):
+                stamp(dst, P("N"), y0t, tx + 5 + 2 * i)
+                fu = _pick(pools.get("FILL", []), rng)
+                if fu is not None:
+                    stamp(dst, fu, y0t + 2, tx + 5 + 2 * i)
+            # plug NW/NE built-in empties
+            fu = _pick(pools.get("FILL", []), rng)
+            if fu is not None:
+                stamp(dst, fu[:1, :1], y0t + 3, tx + 4)
+                stamp(dst, fu[:1, -1:], y0t + 3, tx + 5 + 2 * n_n)
+
+    # S rims: cells y1-2 of each v-run, grouped by that row
+    s_start = np.zeros_like(m)
+    for x in range(W):
+        for y0, y1 in _v_runs(m[:, x]):
+            if y1 - y0 + 1 < L1_MIN_H:
+                continue
+            s_start[y1 - 2, x] = True
+    for cy in range(H):
+        if not s_start[cy].any():
+            continue
+        ys = oy + cy * 2
+        for x0, x1 in _h_runs(s_start[cy]):
+            w = x1 - x0 + 1
+            if w < L1_MIN_W:
+                missing["l1:short_S_run<5 (skipped; no thin endcap part)"] += 1
+                continue
+            n_n = w - 5
+            tx = ox + x0 * 2
+            wtot = 10 + 2 * n_n
+            stamp(dst, P("SW"), ys, tx)
+            stamp(dst, P("SE"), ys, tx + wtot - 4)
+            for i in range(n_n + 1):
+                stamp(dst, P("S"), ys + 1, tx + 4 + 2 * i)
+            fu = _pick(pools.get("FILL", []), rng)
+            if fu is not None:
+                for i in range(n_n + 1):
+                    fu2 = _pick(pools.get("FILL", []), rng)
+                    if fu2 is None:
+                        fu2 = fu
+                    if fu2 is not None:
+                        stamp(dst, fu2[:1, :], ys, tx + 4 + 2 * i)
+
+    # record inner-corner cells (cardinals full, a diagonal empty)
+    for y in range(H):
+        for x in range(W):
+            if not m[y, x]:
+                continue
+            card = occ(y - 1, x) and occ(y + 1, x) and occ(y, x - 1) and occ(y, x + 1)
+            if not card:
+                continue
+            for dy, dx, name in ((-1, -1, "NW"), (-1, 1, "NE"), (1, -1, "SW"), (1, 1, "SE")):
+                if not occ(y + dy, x + dx):
+                    missing["l1:inner_{} (no standalone 90-deg inner part; fill fallback)".format(name)] += 1
+
+
+def stamp_l2_mask(dst: np.ndarray, pools: Dict[str, List[np.ndarray]],
+                  mask: np.ndarray, ox: int, oy: int,
+                  rng: random.Random, missing: Counter) -> None:
+    """L2 occupancy at a conceptual coarse grid, stamped as horizontal bands.
+
+    Because N is 3 tall, mid 4, S 9, a uniform pitch does not exist. We
+    decompose the mask into maximal rectangles (or row-bands with the same
+    vertical run) and stamp each as an L2 rect. Jogs become separate rects;
+    inner corners are recorded as missing and not invented.
+    """
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        missing["l2:mask_empty"] += 1
+        return
+    # Use n_n / n_mid along each horizontal north run + matching south, but
+    # Y is per vertical run (not a global pitch). We stamp by v-run groups
+    # that share (y0, y1) and are contiguous in x — i.e. solid rectangles.
+    H, W = m.shape
+    seen = np.zeros_like(m)
+    for y in range(H):
+        for x in range(W):
+            if not m[y, x] or seen[y, x]:
+                continue
+            # bounding box of 4-connected component, then take its filled bbox rect
+            st = [(y, x)]
+            seen[y, x] = True
+            cells = []
+            while st:
+                cy, cx = st.pop()
+                cells.append((cy, cx))
+                for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    ny, nx = cy + dy, cx + dx
+                    if 0 <= ny < H and 0 <= nx < W and m[ny, nx] and not seen[ny, nx]:
+                        seen[ny, nx] = True
+                        st.append((ny, nx))
+            ys = [c[0] for c in cells]
+            xs = [c[1] for c in cells]
+            # decompose into horizontal slices of constant width that are solid
+            # (row-by-row runs merged vertically when x-range matches)
+            rows = {}
+            for cy, cx in cells:
+                rows.setdefault(cy, []).append(cx)
+            # merge consecutive rows with identical (xmin,xmax) into bands
+            bands = []
+            for cy in sorted(rows):
+                xs_ = sorted(rows[cy])
+                # only handle a single run per row (reject holes)
+                # split into runs
+                runs = []
+                i = 0
+                while i < len(xs_):
+                    x0 = xs_[i]
+                    x1 = x0
+                    while i + 1 < len(xs_) and xs_[i + 1] == x1 + 1:
+                        i += 1
+                        x1 = xs_[i]
+                    runs.append((x0, x1))
+                    i += 1
+                for x0, x1 in runs:
+                    if bands and bands[-1][1] + 1 == cy and bands[-1][2] == x0 and bands[-1][3] == x1:
+                        bands[-1][1] = cy
+                    else:
+                        bands.append([cy, cy, x0, x1])
+            for y0, y1, x0, x1 in bands:
+                # interpret this band in L2 units: each coarse x is 4 tiles,
+                # but a min-width cap is 10 tiles = 5+5 corners, n_n = ((x1-x0+1)*4 - 10)/4
+                # We'll treat each coarse cell as 4 tiles, min 3 cells (12 tiles) or
+                # special-case 3 cells as n_n from width.
+                # Simpler: each coarse cell is one N-edge pitch (4 tiles). Corners add
+                # 1 tile of overhang each side (5 vs 4). n_n = width_cells - 2? 
+                # width tiles = 4*Wc + 2 overhang = 10+4*(Wc-2) so n_n = Wc-2, min Wc=2 (n_n=0).
+                Wc = x1 - x0 + 1
+                Hc = y1 - y0 + 1
+                n_n = max(0, Wc - 2)
+                # vertical: N 3 + S 9 = 12, mid 4 each. We cannot map Hc with a
+                # uniform pitch. Treat the whole band as one rect: n_mid from a
+                # chosen mapping. If we only generate L2 masks as single-row
+                # (n_mid=0) or 2-row with n_n=0, keep it simple:
+                if Hc == 1:
+                    n_mid = 0
+                elif Wc == 2:
+                    n_mid = max(0, Hc - 1)  # tall narrow: each extra coarse row ~ one mid
+                else:
+                    # wide + multi-row: no fill
+                    missing["l2:no_fill_part (band {}x{}; n_mid forced 0)".format(Wc, Hc)] += 1
+                    n_mid = 0
+                tx = ox + x0 * 4
+                # Y: bands stacked with n_mid=0 are 12 tall, so we cannot use 4*y0.
+                # Place this band at oy + y0 * 12 when n_mid=0 (ridge stacked?),
+                # or oy + y0 * 4 with overlap risk.
+                # Generators place a single band (or non-overlapping in y with gap).
+                if n_mid == 0:
+                    ty = oy + y0 * 12
+                else:
+                    ty = oy + y0 * 4
+                stamp_l2_rect(dst, pools, tx, ty, n_n, n_mid, rng, missing)
+
+
+# ---------------------------------------------------------------------------
+# procedural coarse masks
+# ---------------------------------------------------------------------------
+
+def _rect(m, y0, x0, h, w, val=True):
+    H, W = m.shape
+    y1, x1 = max(0, y0), max(0, x0)
+    y2, x2 = min(H, y0 + h), min(W, x0 + w)
+    if y2 > y1 and x2 > x1:
+        m[y1:y2, x1:x2] = val
+
+
+def make_l1_mask(rng: random.Random, Hc: int, Wc: int) -> Tuple[np.ndarray, str]:
+    """Long varied L1 ranges (not little diamonds). Coarse cells, min 5x5."""
+    m = np.zeros((Hc, Wc), dtype=bool)
+    kinds = (
+        "long_ridge", "long_ridge", "long_ridge",
+        "jog", "jog",
+        "L", "L",
+        "two_ridges", "wide_plateau", "U",
+    )
+    kind = kinds[rng.randrange(len(kinds))]
+    # leave a 0-1 cell margin in the coarse grid; tile margin is added later
+
+    def clamp_rect(h, w, maxh=None, maxw=None):
+        h = max(5, min(h, (maxh or Hc) - 1))
+        w = max(5, min(w, (maxw or Wc) - 1))
+        return h, w
+
+    if kind == "long_ridge":
+        h, w = clamp_rect(rng.randint(6, 10), rng.randint(16, max(16, Wc - 2)))
+        y = rng.randint(0, max(0, Hc - h))
+        x = rng.randint(0, max(0, Wc - w))
+        _rect(m, y, x, h, w)
+    elif kind == "jog":
+        h, w = clamp_rect(rng.randint(6, 9), rng.randint(14, max(14, Wc - 2)))
+        jog = rng.choice((2, 2, 3))
+        # two overlapping rects, vertical offset `jog` (keeps arms >=5)
+        w1 = max(5, w // 2 + rng.randint(-1, 2))
+        w2 = w - w1 + 5  # overlap 5 so the neck stays thick
+        w2 = max(5, min(w2, w))
+        y = rng.randint(0, max(0, Hc - h - jog))
+        x = rng.randint(0, max(0, Wc - w))
+        _rect(m, y, x, h, w1 + 2)
+        _rect(m, y + jog, x + w1 - 5, h, min(Wc - (x + w1 - 5), w2 + 2))
+    elif kind == "L":
+        # bar + stem, both >=5
+        bar_h, bar_w = clamp_rect(rng.randint(5, 7), rng.randint(14, max(14, Wc - 2)))
+        stem_w = rng.randint(5, 8)
+        stem_h = rng.randint(6, max(6, Hc - bar_h - 1))
+        y = rng.randint(0, max(0, Hc - bar_h - stem_h + 5))
+        x = rng.randint(0, max(0, Wc - bar_w))
+        _rect(m, y, x, bar_h, bar_w)
+        # stem under west or east end
+        if rng.random() < 0.5:
+            _rect(m, y + bar_h - 2, x, stem_h + 2, stem_w)
+        else:
+            _rect(m, y + bar_h - 2, x + bar_w - stem_w, stem_h + 2, stem_w)
+        kind = "L"
+    elif kind == "two_ridges":
+        h1, w1 = clamp_rect(rng.randint(5, 7), rng.randint(10, max(10, Wc // 2 + 2)))
+        h2, w2 = clamp_rect(rng.randint(5, 7), rng.randint(10, max(10, Wc // 2 + 2)))
+        gap = 2
+        y1 = rng.randint(0, max(0, Hc - h1 - h2 - gap))
+        x1 = rng.randint(0, max(0, Wc - w1))
+        y2 = y1 + h1 + gap
+        if y2 + h2 > Hc:
+            y2 = max(0, Hc - h2)
+        x2 = rng.randint(0, max(0, Wc - w2))
+        _rect(m, y1, x1, h1, w1)
+        _rect(m, y2, x2, h2, w2)
+    elif kind == "wide_plateau":
+        h, w = clamp_rect(rng.randint(8, max(8, Hc - 2)), rng.randint(14, max(14, Wc - 2)))
+        y = rng.randint(0, max(0, Hc - h))
+        x = rng.randint(0, max(0, Wc - w))
+        _rect(m, y, x, h, w)
+        # irregular south / north bites of 0 (kept thick by opening)
+        if rng.random() < 0.7 and h > 7 and w > 10:
+            bite = rng.randint(5, min(8, w // 3))
+            if rng.random() < 0.5:
+                _rect(m, y, x + rng.randint(3, max(3, w - bite - 3)), 2, bite, False)
+            else:
+                _rect(m, y + h - 2, x + rng.randint(3, max(3, w - bite - 3)), 2, bite, False)
+    elif kind == "stepped":
+        # three descending terraces, each >=5, overlapping in x
+        h = 5
+        w = max(8, min(Wc - 2, rng.randint(10, 16)))
+        y = rng.randint(0, max(0, Hc - (h * 2 + 2)))
+        x = rng.randint(0, max(0, Wc - w - 4))
+        _rect(m, y, x, h, w)
+        _rect(m, y + 3, x + rng.randint(3, 6), h, max(5, w - 2))
+        _rect(m, y + 6, x + rng.randint(6, 10), h, max(5, w - 4))
+    else:  # U
+        h, w = clamp_rect(rng.randint(8, 11), rng.randint(12, max(12, Wc - 2)))
+        y = rng.randint(0, max(0, Hc - h))
+        x = rng.randint(0, max(0, Wc - w))
+        _rect(m, y, x, h, w)
+        # bite a courtyard from the north, leaving arms and a south bar >=5
+        arm = 5
+        if w >= 12 and h >= 8:
+            _rect(m, y, x + arm, h - 5, w - 2 * arm, False)
+
+    m = _open_min(m, 5, 5)
+    if not m.any():
+        # fallback: one guaranteed long ridge
+        kind = "long_ridge(fallback)"
+        h, w = 6, min(Wc, max(16, Wc - 2))
+        _rect(m, max(0, (Hc - h) // 2), max(0, (Wc - w) // 2), h, w)
+        m = _open_min(m, 5, 5)
+    return m, kind
+
+
+def make_l2_on_l1(l1_tiles: np.ndarray, rng: random.Random,
+                  margin: int = 4) -> Tuple[List[Tuple[int, int, int, int]], List[str]]:
+    """Place L2 ranges on the L1 plateau (tile coords), with margin.
+
+    Returns a list of (x0, y0, n_n, n_mid) rects in tile coordinates, and kind names.
+    L2 size is 10+4*n_n by 12+4*n_mid. Only (n_mid=0 any n_n) or (n_n=0 any n_mid).
+    """
+    occ = l1_tiles != 0
+    if margin > 0:
+        # erode
+        H, W = occ.shape
+        er = occ.copy()
+        ys, xs = np.where(occ)
+        # a cell stays if all cells in a (2*margin+1) window that are... use simple
+        from numpy.lib.stride_tricks import sliding_window_view
+        # slower but fine: dilate the empty
+        empty = ~occ
+        dil = empty.copy()
+        for y, x in zip(*np.where(empty)):
+            dil[max(0, y - margin): min(H, y + margin + 1),
+                max(0, x - margin): min(W, x + margin + 1)] = True
+        plateau = occ & ~dil
+    else:
+        plateau = occ
+    if plateau.sum() < 80:
+        # relax margin
+        return make_l2_on_l1(l1_tiles, rng, margin=max(0, margin - 2)) if margin > 0 else ([], [])
+
+    ys, xs = np.where(plateau)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    ph, pw = y1 - y0, x1 - x0
+    placed: List[Tuple[int, int, int, int]] = []
+    kinds: List[str] = []
+    n_caps = 1 if rng.random() < 0.55 else (2 if rng.random() < 0.75 else 3)
+
+    def fits(tx, ty, n_n, n_mid):
+        w, h = 10 + 4 * n_n, 12 + 4 * n_mid
+        if tx < 0 or ty < 0 or tx + w > l1_tiles.shape[1] or ty + h > l1_tiles.shape[0]:
+            return False
+        # require most of the L2 N-band + body (not the hanging S cliff) to sit on plateau
+        body_h = 3 + 4 * n_mid  # N + mid; S may hang south
+        region = plateau[ty: ty + body_h, tx: tx + w]
+        if region.size == 0:
+            return False
+        return region.mean() >= 0.75
+
+    for k in range(n_caps):
+        mode = "ridge" if rng.random() < 0.7 else "peak"
+        ok = False
+        for _try in range(40):
+            if mode == "ridge":
+                max_nn = max(0, (pw - 10) // 4)
+                if max_nn < 1:
+                    mode = "peak"
+                    continue
+                n_n = rng.randint(1, max_nn)
+                n_mid = 0
+                kind = "l2_ridge"
+            else:
+                n_n = 0
+                max_nm = max(0, (ph - 12) // 4)
+                n_mid = rng.randint(0, max_nm) if max_nm else 0
+                kind = "l2_peak"
+            w, h = 10 + 4 * n_n, 12 + 4 * n_mid
+            if w > pw or 3 + 4 * n_mid > ph:
+                continue
+            tx = rng.randint(x0, max(x0, x1 - w))
+            # keep the L2 south tip on/near the L1 footprint (S may cover L1's south face)
+            l1ys = np.where(l1_tiles != 0)[0]
+            l1_ymax = int(l1ys.max()) + 1 if l1ys.size else ty
+            ty_hi = max(y0, min(y1 - (3 + 4 * n_mid), l1_ymax - h + 1))
+            if ty_hi < y0:
+                continue
+            ty = rng.randint(y0, ty_hi)
+            if not fits(tx, ty, n_n, n_mid):
+                continue
+            # gap vs already placed
+            clash = False
+            for px, py, pnn, pnm in placed:
+                pw_, ph_ = 10 + 4 * pnn, 12 + 4 * pnm
+                if not (tx + w + 2 <= px or px + pw_ + 2 <= tx or ty + h + 2 <= py or py + ph_ + 2 <= ty):
+                    clash = True
+                    break
+            if clash:
+                continue
+            placed.append((tx, ty, n_n, n_mid))
+            kinds.append(kind)
+            ok = True
+            break
+        if not ok:
+            kinds.append("l2_unplaced")
+    return placed, kinds
+
+
+# ---------------------------------------------------------------------------
+# generate a map
+# ---------------------------------------------------------------------------
+
+DEFAULT_SIZE = (80, 52)  # tiles (W, H) — large enough for long ranges
+EDGE_MARGIN = 3
+
+
+def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE) -> dict:
+    rng = random.Random(int(seed))
+    W, H = size
+    l1 = np.zeros((H, W), dtype=np.int64)
+    l2 = np.zeros((H, W), dtype=np.int64)
+    missing: Counter = Counter()
+    # coarse grid for L1: pitch 2, leave tile margin
+    Wc = (W - 2 * EDGE_MARGIN) // 2
+    Hc = (H - 2 * EDGE_MARGIN) // 2
+    mask, kind = make_l1_mask(rng, Hc, Wc)
+    ox, oy = EDGE_MARGIN, EDGE_MARGIN
+    stamp_l1_mask(l1, cat.pools["l1"], mask, ox, oy, rng, missing)
+    # L2 on the resulting plateau
+    caps, l2_kinds = make_l2_on_l1(l1, rng, margin=4)
+    for (tx, ty, n_n, n_mid) in caps:
+        stamp_l2_rect(l2, cat.pools["l2"], tx, ty, n_n, n_mid, rng, missing)
+
+    l1_cells = int((l1 != 0).sum())
+    l2_cells = int((l2 != 0).sum())
+    # L2 off-plateau (body only is already constrained; count any L2 on empty L1)
+    l2_off = int(((l2 != 0) & (l1 == 0)).sum())
+    # "red" = we do not invent tiles; leftover is just empty grass, not a red cell.
+    # Report inner/missing as metadata instead.
+    red_l1 = 0
+    red_l2 = 0
+    # hard fail: almost empty, or L2 mostly off the plateau
+    hard = l1_cells < 80 or (l2_cells > 0 and l2_off / max(1, l2_cells) > 0.45)
+    # score: lower is better (evolve sorts ascending)
+    # reward large elongated L1, some L2, penalize hard, off, missing
+    aspect = 1.0
+    ys, xs = np.where(l1 != 0)
+    if len(xs) > 0:
+        bw, bh = int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)
+        aspect = max(bw, bh) / max(1, min(bw, bh))
+    missing_n = sum(missing.values())
+    score = (
+        -0.015 * l1_cells
+        - 0.008 * l2_cells
+        - 1.5 * min(aspect, 6.0)
+        - 0.8 * len(caps)
+        + 4.0 * (1 if hard else 0)
+        + 0.02 * l2_off
+        + 0.01 * missing_n
+    )
+    return {
+        "seed": int(seed),
+        "l1": l1,
+        "l2": l2,
+        "l1_mask": l1 != 0,
+        "l2_mask": l2 != 0,
+        "l1_shape": kind,
+        "l2_shapes": l2_kinds,
+        "l2_caps": len(caps),
+        "l1_cells": l1_cells,
+        "l2_cells": l2_cells,
+        "l2_off": l2_off,
+        "red": 0,
+        "red_l1": red_l1,
+        "red_l2": red_l2,
+        "run_violations": 0,
+        "hard_fail": bool(hard),
+        "score": round(float(score), 3),
+        "missing": dict(missing),
+        "aspect": round(float(aspect), 2),
+    }
+
+
+def selftest(cat: Catalog) -> dict:
+    """Reconstruct L2 #00 and L1 #03 (tight corners) from atomic parts."""
+    rng = random.Random(0)
+    missing: Counter = Counter()
+    # L2 #00 is 10x12 at n_n=0, n_mid=0. Use first (canonical) part of each role,
+    # not a random variant.
+    pools_l2 = {k: (v[:1] if v else v) for k, v in cat.pools["l2"].items()}
+    dst = np.zeros((12, 10), dtype=np.int64)
+    stamp_l2_rect(dst, pools_l2, 0, 0, 0, 0, rng, missing)
+    truth = cat.l2[0].ids
+    l2_ok = truth.shape == dst.shape and np.array_equal(truth, dst)
+
+    pools_l1 = {k: (v[:1] if v else v) for k, v in cat.pools["l1"].items()}
+    dst1 = np.zeros((10, 10), dtype=np.int64)
+    # for an exact #03 match, do NOT plug the built-in corner hole
+    # so call the pieces directly
+    p = pools_l1
+    stamp(dst1, p["NW"][0], 0, 0)
+    stamp(dst1, p["NE"][0], 0, 5)
+    stamp(dst1, p["SW"][0], 4, 0)
+    stamp(dst1, p["SE"][0], 4, 6)
+    stamp(dst1, p["S"][0], 5, 4)
+    truth1 = cat.l1[3].ids
+    l1_ok = truth1.shape == dst1.shape and np.array_equal(truth1, dst1)
+    # #04 frame: W/E + corners (ignore plus-hole zeros in the middle)
+    dst4 = np.zeros((12, 10), dtype=np.int64)
+    stamp_l1_rect(dst4, pools_l1, 0, 0, 0, 1, rng, Counter())
+    # compare only the frame tiles that #04 actually painted
+    t4 = cat.l1[4].ids
+    # #04 is 13 tall (extra painted tip); compare first 12 rows where t4 nonempty
+    t4c = t4[:12]
+    frame_ok = t4c.shape == dst4.shape
+    if frame_ok:
+        nz = t4c != 0
+        frame_ok = bool(np.array_equal(t4c[nz], dst4[nz]))
+    return {
+        "l2_00_exact": bool(l2_ok),
+        "l1_03_exact": bool(l1_ok),
+        "l1_04_frame": bool(frame_ok),
+        "l2_00_mismatch": int((truth != dst).sum()) if truth.shape == dst.shape else -1,
+        "l1_03_mismatch": int((truth1 != dst1).sum()) if truth1.shape == dst1.shape else -1,
+    }
+
+
+# ---------------------------------------------------------------------------
+# evolve / contact
+# ---------------------------------------------------------------------------
+
+COLS = [
+    "rank", "seed", "score", "hard_fail", "red", "red_l1", "red_l2",
+    "l1_cells", "l2_cells", "l2_caps", "l2_off", "aspect", "l1_shape", "l2_shapes",
+]
+
+
+def _grid_contact(items: List[dict], out: Path, cols: int = 6) -> None:
+    ims = []
+    for m in items:
+        p = m.get("png")
+        if p and Path(p).is_file():
+            ims.append((m, Image.open(p).convert("RGB")))
+    if not ims:
+        return
+    n = len(ims)
+    cols = min(cols, n)
+    rows = (n + cols - 1) // cols
+    tw = 320
+    th = int(tw * ims[0][1].height / max(1, ims[0][1].width))
+    header = 36
+    sheet = Image.new("RGB", (tw * cols, (th + header) * rows), (28, 28, 28))
+    d = ImageDraw.Draw(sheet)
+    font = _font(11)
+    for i, (m, im) in enumerate(ims):
+        r, c = divmod(i, cols)
+        x, y = c * tw, r * (th + header)
+        sheet.paste(im.resize((tw, th), Image.Resampling.NEAREST), (x, y + header))
+        d.text(
+            (x + 4, y + 2),
+            "#{} s{}  {:.1f}  {}".format(i + 1, m["seed"], m["score"], m.get("l1_shape", "")),
+            fill=(255, 255, 255), font=font,
+        )
+        d.text(
+            (x + 4, y + 16),
+            "L1 {} L2 {} caps {} asp {}".format(
+                m["l1_cells"], m["l2_cells"], m["l2_caps"], m.get("aspect", "")
+            ),
+            fill=(190, 190, 190), font=font,
+        )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out)
+
+
+def evolve(root, out_dir: Path, round_n: int = 2, n: int = 30, keep: int = 3,
+           width: int = DEFAULT_SIZE[0], height: int = DEFAULT_SIZE[1],
+           seed0: int = 4000, contact_copy: Optional[Path] = None) -> dict:
+    cat = build_catalog(root)
+    out_dir = Path(out_dir)
+    rdir = out_dir / "round{}".format(round_n)
+    rdir.mkdir(parents=True, exist_ok=True)
+    gens = []
+    rows = []
+    all_missing: Counter = Counter()
+    for i in range(n):
+        seed = int(seed0) + i
+        g = generate(cat, seed, (width, height))
+        gens.append(g)
+        all_missing.update(g["missing"])
+        rows.append({k: g[k] for k in (
+            "seed", "score", "hard_fail", "red", "red_l1", "red_l2",
+            "l1_cells", "l2_cells", "l2_caps", "l2_off", "aspect",
+            "l1_shape", "l2_shapes",
+        )})
+        print("seed {} score {} l1 {} l2 {} caps {} off {} asp {} {} fail {}".format(
+            seed, g["score"], g["l1_cells"], g["l2_cells"], g["l2_caps"],
+            g["l2_off"], g["aspect"], g["l1_shape"], g["hard_fail"],
+        ), flush=True)
+    rows.sort(key=lambda m: (m["hard_fail"], m["score"]))
+    for i, m in enumerate(rows):
+        m["rank"] = i + 1
+    clean = [m for m in rows if not m["hard_fail"]]
+    top = (clean or rows)[:keep]
+    by_seed = {g["seed"]: g for g in gens}
+    # write ALL seeds
+    for m in rows:
+        g = by_seed[m["seed"]]
+        ase_p = rdir / "seed{}.aseprite".format(m["seed"])
+        png_p = rdir / "seed{}.png".format(m["seed"])
+        mg.write_ase(ase_p, cat.ase, g["l1"], g["l2"])
+        mg.render_layers(cat.ase, g["l1"], g["l2"], scale=2, mark_red=False).save(png_p)
+        m["png"] = str(png_p)
+        m["aseprite"] = str(ase_p)
+    # contacts: all 30, plus a top-3 strip inside the round dir
+    _grid_contact(rows, rdir / "contact_sheet.png", cols=6)
+    top_items = [m for m in rows if m["seed"] in {t["seed"] for t in top}]
+    top_items.sort(key=lambda m: m["rank"])
+    _grid_contact(top_items, rdir / "contact_top.png", cols=3)
+    if contact_copy:
+        _grid_contact(rows, Path(contact_copy), cols=6)
+    with open(rdir / "scores.csv", "w", newline="") as f:
+        wr = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+        wr.writeheader()
+        wr.writerows({k: (m[k] if k != "l2_shapes" else (
+            ",".join(m[k]) if isinstance(m[k], list) else m[k]
+        )) for k in COLS} for m in rows)
+    serial = []
+    for m in rows:
+        d = {k: m[k] for k in COLS if k in m}
+        if isinstance(d.get("l2_shapes"), list):
+            d["l2_shapes"] = ",".join(d["l2_shapes"])
+        d["png"] = m.get("png")
+        d["aseprite"] = m.get("aseprite")
+        d["missing"] = by_seed[m["seed"]]["missing"]
+        serial.append(d)
+    (rdir / "scores.json").write_text(json.dumps(serial, indent=1))
+    summary = {
+        "n": n,
+        "keep": keep,
+        "size": [width, height],
+        "seed0": seed0,
+        "zero_red": n,  # assembler only stamps his tiles
+        "no_hard_fail": sum(1 for m in rows if not m["hard_fail"]),
+        "top": [m["seed"] for m in top],
+        "top_shapes": [by_seed[m["seed"]]["l1_shape"] for m in top],
+        "missing_cases": dict(all_missing),
+        "selftest": selftest(cat),
+    }
+    (rdir / "summary.json").write_text(json.dumps(summary, indent=1))
+    (rdir / "missing_bitmasks.json").write_text(json.dumps({
+        "note": "4-neighbor masks handled vs fallback. Inner corners are 8-neighbor (mask 15 + empty diagonal).",
+        "handled": {
+            "15": "fill (L1). L2 has no fill part.",
+            "14": "N edge (repeat along the wall)",
+            "13": "E edge",
+            "11": "S face",
+            "7": "W edge",
+            "6": "NW outer corner",
+            "12": "NE outer corner",
+            "3": "SW outer corner",
+            "9": "SE outer corner",
+        },
+        "missing_or_fallback": {
+            "inner_* (mask 15 + empty diagonal)": "no standalone 90-deg inner part (inner corners exist only inside assemblies #03/#04 and L2 #24). L1 #30/#31 are 45-cut inner N corners, not used for 90-deg bends. Fallback: fill (L1) or leave (L2).",
+            "10 thin E-W, 5 thin N-S, 1/2/4/8 endcaps, 0 isolated": "avoided by min run 5x5 (L1) / min 10x12 (L2). If a generated mask still had one, the run was skipped.",
+            "l2 interior fill": "no pitch-4 fill part in the catalog. Fallback: only generate wide ridges (n_mid=0) or 10-wide tall peaks (n_n=0) so W/E or N/S close the interior.",
+            "45-degree / bent / stair parts": "present in the catalog but not in the 4-neighbor table; not stamped (would need a diagonal assembler). Listed on the previews.",
+        },
+        "counts_this_round": dict(all_missing),
+    }, indent=1))
+    appr = rdir / "approvals.json"
+    if not appr.exists():
+        appr.write_text(json.dumps({
+            "how": "per-layer verdicts: set l1/l2 to approve or reject.",
+            "maps": {"seed{}".format(m["seed"]): {"l1": "pending", "l2": "pending"} for m in rows},
+        }, indent=1))
+    print("wrote {}".format(rdir), flush=True)
+    print("top {}".format(summary["top"]), flush=True)
+    print("missing {}".format(dict(all_missing)), flush=True)
+    return summary
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(prog="mappie-parts")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    pp = sub.add_parser("preview")
+    pp.add_argument("--root", type=Path, default=None)
+    pp.add_argument("--out-l1", type=Path, default=Path("/workspace/mappie/main_parts_l1.png"))
+    pp.add_argument("--out-l2", type=Path, default=Path("/workspace/mappie/main_parts_l2.png"))
+    pt = sub.add_parser("selftest")
+    pt.add_argument("--root", type=Path, default=None)
+    pe = sub.add_parser("evolve")
+    pe.add_argument("--root", type=Path, default=None)
+    pe.add_argument("--out", type=Path, default=Path.home() / "Desktop" / "mappie-eval-main")
+    pe.add_argument("--round", type=int, default=2)
+    pe.add_argument("--n", type=int, default=30)
+    pe.add_argument("--keep", type=int, default=3)
+    pe.add_argument("--width", type=int, default=DEFAULT_SIZE[0])
+    pe.add_argument("--height", type=int, default=DEFAULT_SIZE[1])
+    pe.add_argument("--seed0", type=int, default=4000)
+    pe.add_argument("--contact", type=Path, default=None)
+    args = p.parse_args(argv)
+    if args.cmd == "preview":
+        cat = build_catalog(args.root)
+        write_previews(cat, args.out_l1, args.out_l2)
+        print("wrote {} {}".format(args.out_l1, args.out_l2))
+        print("L1 parts:")
+        for p_ in cat.l1:
+            print("  #{:02d} {:>2}x{:<2} @({:>2},{:>2}) n={:<3} {}".format(
+                p_.index, p_.w, p_.h, p_.x, p_.y, p_.n, p_.role))
+        print("L2 parts:")
+        for p_ in cat.l2:
+            print("  #{:02d} {:>2}x{:<2} @({:>2},{:>2}) n={:<3} {}".format(
+                p_.index, p_.w, p_.h, p_.x, p_.y, p_.n, p_.role))
+        print("selftest", json.dumps(selftest(cat)))
+        return 0
+    if args.cmd == "selftest":
+        cat = build_catalog(args.root)
+        print(json.dumps(selftest(cat), indent=1))
+        return 0
+    if args.cmd == "evolve":
+        evolve(args.root, args.out, args.round, args.n, args.keep,
+               args.width, args.height, args.seed0, args.contact)
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

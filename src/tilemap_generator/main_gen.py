@@ -1,9 +1,9 @@
-"""Procedural L1 plateau + L2 caps using the 2026-11-30 main tileset.
+"""Procedural mountains from Julius's 2026-11-30 parts catalog.
 
-Masks stay in the size/shape family of his painted examples (octagon / L / U /
-rect with 45-degree cuts, thick enough, no 1-wide necks) so autotile roles
-exist in the file. Caps sit on the plateau with margin >= 2. Evolve writes a
-review round with per-layer approvals.
+Round 1 (kept in history) treated the file as example maps. Round 2+ uses
+main_parts: each 4-connected block is a multi-tile part, stamped by a
+neighbour bitmask at coarse part-cell resolution. Long L1 ranges with bends;
+L2 caps on the L1 plateau with margin.
 """
 from __future__ import annotations
 
@@ -656,9 +656,22 @@ def main(argv=None) -> int:
     pe.add_argument("--height", type=int, default=DEFAULT_SIZE[1])
     pe.add_argument("--seed0", type=int, default=1000)
     pe.add_argument("--root", type=Path, default=None)
+    pe.add_argument("--contact", type=Path, default=None,
+                    help="optional extra contact-sheet path (round 2+)")
+    pp = sub.add_parser("parts-preview", help="label each catalog part and write previews")
+    pp.add_argument("--root", type=Path, default=None)
+    pp.add_argument("--out-l1", type=Path, default=Path("/workspace/mappie/main_parts_l1.png"))
+    pp.add_argument("--out-l2", type=Path, default=Path("/workspace/mappie/main_parts_l2.png"))
     pl = sub.add_parser("learn", help="(re)learn autotile rules from the main tileset")
     pl.add_argument("--root", type=Path, default=None)
     args = p.parse_args(argv)
+    if args.cmd == "parts-preview":
+        from tilemap_generator import main_parts as mp
+        argv = ["preview"]
+        if args.root:
+            argv += ["--root", str(args.root)]
+        argv += ["--out-l1", str(args.out_l1), "--out-l2", str(args.out_l2)]
+        return mp.main(argv)
     if args.cmd == "learn":
         ase = at.load_ase(args.root)
         for level in ("l1", "l2"):
@@ -672,6 +685,18 @@ def main(argv=None) -> int:
             print("run_rules:", json.dumps(cov["run_rules"], indent=1))
         return 0
     if args.cmd == "evolve":
+        if args.round >= 2:
+            from tilemap_generator import main_parts as mp
+            # new assembler: parts catalog + bitmask stamp. keep 28e9cf9 generate() for r1.
+            kw = dict(root=args.root, out_dir=args.out, round_n=args.round, n=args.n,
+                      keep=args.keep, width=args.width, height=args.height, seed0=args.seed0)
+            if args.contact:
+                kw["contact_copy"] = args.contact
+            # default size is larger than r1 diamonds
+            if args.width == DEFAULT_SIZE[0] and args.height == DEFAULT_SIZE[1]:
+                kw["width"], kw["height"] = mp.DEFAULT_SIZE
+            mp.evolve(**kw)
+            return 0
         evolve(args.root, args.out, args.round, args.n, args.keep, args.width, args.height, args.seed0)
         return 0
     return 1
