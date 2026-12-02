@@ -477,13 +477,15 @@ LEARNED_NAME = "main_learned_r4.json"
 # --- floor-contact ids (Julius, 2026-12-01): tiles that touch the ground of their level.
 # L1: outer ring on grass.  L2: outer ring on the L1 plateau.  Where the two floors meet,
 # the junction must be bridged by a 45 deg diagonal, never a square step.
-FLOOR_L1 = frozenset({1, 2, 3, 4, 23, 28, 29, 34, 49, 60, 73, 74})
-FLOOR_L2 = frozenset({1, 2, 3, 16, 25, 33, 34, 38, 68, 79})
-# Looks like the same family but is not in his lists (flagged, not used): L1 75/76 are the
+FLOOR_L1 = frozenset({1, 2, 3, 4, 23, 28, 29, 34, 49, 60, 73, 74, 75, 76})
+FLOOR_L2 = frozenset({1, 2, 3, 16, 25, 33, 34, 38, 68, 79, 23, 28, 29, 6, 7, 111, 112})
+# 2026-12-02 (Julius, "yes add tiles"): L1 75/76 (S-face bottom row of the other pitch) join FLOOR_L1; L2 6/7/111/112
+# (NW/NE outer counterparts of 16, S-face bottom row) and 23/28/29 (34 was already there) join FLOOR_L2.
+# Formerly flagged, now used: L1 75/76 are the
 # S-face bottom row of the other pitch (100% grass-below, 280 uses each); L2 111/112 are the
 # S-face bottom row, 6/7 the NW outer counterparts of 16.
-FLOOR_L1_FLAGGED = frozenset({75, 76})
-FLOOR_L2_FLAGGED = frozenset({6, 7, 111, 112})
+FLOOR_L1_FLAGGED = frozenset()   # 75/76 promoted into FLOOR_L1 on 2026-12-02
+FLOOR_L2_FLAGGED = frozenset()   # 6/7/111/112 promoted into FLOOR_L2 on 2026-12-02
 WALL_L2 = frozenset({25, 34, 33, 38})   # vertical W/E wall floor tiles
 WING_L2 = frozenset({68, 79})           # 45 deg S-wing floor tiles (already diagonal)
 RIM_L2 = frozenset({1, 2, 3, 16})       # N rim floor tiles
