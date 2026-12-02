@@ -267,6 +267,8 @@ class Catalog:
     learned_l2: Dict[int, int] = field(default_factory=dict)  # canonical new-tile id -> tileset id
     l2_patches: List[dict] = field(default_factory=list)  # round-6 feathering patches (L2, stored ids)
     l1_in_l2: Dict[int, int] = field(default_factory=dict)  # L1 S-face id -> pixel-exact copy id in the L2 tileset
+    foot_templates: List[dict] = field(default_factory=list)  # round-7 octagon foot templates (L2, stored ids)
+    bottom_row: Optional[dict] = None  # round-7 grass-free south-row rule
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -350,6 +352,7 @@ def build_catalog(root=None) -> Catalog:
     attach_learned(cat)
     attach_learned_r6(cat)
     attach_l1_copies(cat)
+    attach_learned_r7(cat)
     return cat
 
 
@@ -670,6 +673,114 @@ def feather_l2_feet_with_l1(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
                 E=sum(1 for d in done if d[2] == "E"), unresolved=len(unresolved),
                 unresolved_cells=[(y, x, side, v, u) for y, x, side, v, u in unresolved],
                 done=[(y, x, side, v, u) for y, x, side, v, u in done])
+
+
+# ---------------------------------------------------------------------------
+# Round 7c: Julius's hand fix of the octagon wall feet (seed 7002), learned as cap-anchored templates
+# ---------------------------------------------------------------------------
+LEARNED_R7_NAME = "main_learned_r7.json"
+# Seeds whose complete round-6 hand fix is stored as patches: the round-7 foot templates leave them verbatim
+# (the new octagon rule would otherwise re-edit cap A's E shoulder, 46 cells, and 6018 would stop reproducing).
+R6_HAND_FIXED_SEEDS = frozenset({6018})
+
+
+def attach_learned_r7(cat: Catalog) -> None:
+    """Append his 2 edited L2 tiles pixel-exact (json ids >= 3000) and load the foot templates."""
+    path = Path(__file__).with_name(LEARNED_R7_NAME)
+    if not path.exists():
+        return
+    d = json.loads(path.read_text())
+    shp = cat.ase.tilesets[1].tiles.shape[1:]
+    tiles = [np.frombuffer(base64.b64decode(t["rgba_b64"]), np.uint8).reshape(shp).copy()
+             for t in d.get("new_tiles", [])]
+    ids = _append_tiles(cat, 1, tiles)
+    mp_ = {int(t["id"]): int(i) for t, i in zip(d.get("new_tiles", []), ids)}
+
+    def m(v: int) -> int:
+        return mp_.get(int(v), int(v)) if v >= 3000 else int(v)
+
+    cat.foot_templates = []
+    for q in d.get("foot_templates", []):
+        fx = np.array([[m(v) if v >= 0 else -1 for v in row] for row in q["fixed"]], dtype=np.int64)
+        cat.foot_templates.append(dict(
+            id=q["id"], side=q["side"], y_off=int(q["y_off"]), x_off=int(q["x_off"]),
+            ctx_l2=np.array(q["ctx_l2"], dtype=np.int64), ctx_l1=np.array(q["ctx_l1"], dtype=np.int64),
+            fixed=fx, chg=fx >= 0, n=int((fx >= 0).sum())))
+    br = d.get("bottom_row")
+    if br:
+        cat.bottom_row = dict(oct_row=int(br["oct_row"]), min_n_n=int(br["min_n_n"]),
+                              map={int(k): m(v) for k, v in br["map"].items()})
+
+
+def apply_foot_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
+                         octs: List[Tuple[int, int, int]],
+                         touched: Optional[np.ndarray] = None) -> dict:
+    """Replay his foot fix on every octagon cap whose foot matches (stored ids, no pixels).
+
+    How he fixed it (seed 7002): the outer dark wall stub that sticks out over the plateau above the
+    foot is deleted, and the cells where the wall comes down on the L1 south face are rebuilt as a
+    45 deg wedge of band-textured tiles so the L1 wave bands run into the wedge.  The south row of a
+    wide cap swaps to grass-free bottoms.  Templates are anchored to the cap (W: left edge, E: right
+    edge, rows from the cap top), and only fire where the generated L2 (walkable-normalised, one ring
+    around the changed cells) and the L1 under the changed cells equal what he edited (cells he replaced only need to hold some L2 tile).  Octagons only:
+    peak caps (rect stamps) are never touched.  All templates match against the pre-pass state, i.e. on top of the r6 patches (they were learned there)."""
+    rep = dict(feet=0, cells=0, W=0, E=0, unresolved=0, unresolved_cells=[], done=[], bottom=0)
+    if not cat.foot_templates:
+        return rep
+    walk2, walk1 = cat.walkable_l2, cat.walkable_l1
+    n2 = l2.copy(); n2[np.isin(n2, walk2)] = walk2[0]
+    n1 = l1.copy(); n1[np.isin(n1, walk1)] = walk1[0]
+    H, Wd = l2.shape
+    used = np.zeros((H, Wd), dtype=bool)
+    hits = []
+    for (x0, y0, wtot) in octs:
+        for q in cat.foot_templates:
+            ax = x0 if q["side"] == "W" else x0 + wtot - 1
+            by, bx = y0 + q["y_off"], ax + q["x_off"]
+            h, w = q["ctx_l2"].shape
+            if by < 0 or bx < 0 or by + h > H or bx + w > Wd:
+                continue
+            c2 = q["ctx_l2"]; w2 = n2[by:by + h, bx:bx + w]
+            any_ = c2 == -3
+            k2 = (c2 >= 0)
+            if not ((w2[k2] == c2[k2]).all() and (w2[any_] != 0).all()):
+                continue
+            c1 = q["ctx_l1"]; w1 = n1[by:by + h, bx:bx + w]
+            pin = (c1 >= 0) & (c1 < 1000); pres = c1 >= 1000
+            if not (w1[pin] == c1[pin]).all():
+                continue
+            if not ((w1[pres] != 0) == ((c1[pres] - 1000) != 0)).all():
+                continue
+            hits.append((q, by, bx, (x0, y0, wtot)))
+    for q, by, bx, cap in hits:
+        h, w = q["chg"].shape
+        ys, xs = np.where(q["chg"])
+        if used[by + ys, bx + xs].any():
+            continue
+        l2[by + ys, bx + xs] = q["fixed"][ys, xs]
+        used[by + ys, bx + xs] = True
+        rep["feet"] += 1
+        rep["cells"] += int(len(ys))
+        rep[q["side"]] += 1
+        rep["done"].append((q["id"], cap[0], cap[1]))
+    br = cat.bottom_row
+    if br:
+        for (x0, y0, wtot) in octs:
+            if (wtot - 10) // 4 < br["min_n_n"]:
+                continue
+            y = y0 + br["oct_row"]
+            if y >= H:
+                continue
+            for x in range(x0, min(Wd, x0 + wtot)):
+                v = int(l2[y, x])
+                if v in br["map"] and not used[y, x]:
+                    l2[y, x] = br["map"][v]
+                    used[y, x] = True
+                    rep["bottom"] += 1
+                    rep["cells"] += 1
+    if touched is not None:
+        touched |= used
+    return rep
 
 
 def apply_l2_patches(l2: np.ndarray, patches: List[dict], walk: Tuple[int, int, int],
@@ -2051,8 +2162,8 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
         touched = np.zeros(l2.shape, dtype=bool)
         floor_rep["feather_patches"] = apply_l2_patches(l2, cat.l2_patches, cat.walkable_l2, touched)
         # round-7: L1 wave bands continue into the L2 wall foot (L1 art painted on layer 2)
-        if feather_l1 and cat.l1_in_l2:
-            floor_rep["feather_l1"] = feather_l2_feet_with_l1(l1, l2, cat, touched)
+        if feather_l1 and cat.foot_templates and int(seed) not in R6_HAND_FIXED_SEEDS:
+            floor_rep["feather_l1"] = apply_foot_templates(l1, l2, cat, octs, touched)
         else:
             floor_rep["feather_l1"] = dict(feet=0, cells=0, W=0, E=0, unresolved=0, unresolved_cells=[], done=[])
         floor_rep["bands"] = l2_band_stats(l2)
@@ -2111,6 +2222,8 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
         "l1_patches": int(n_l1_patches),
         "l1_model_changes": int(n_l1_model),
         "floor": floor_rep,
+        "oct_caps": [tuple(int(v) for v in o) for o in octs],
+        "rect_caps": [tuple(int(v) for v in r) for r in rects],
     }
 
 
