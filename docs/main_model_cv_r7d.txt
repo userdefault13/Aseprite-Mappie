@@ -1,0 +1,73 @@
+identity           acc 0.99530 recovery   0/724 = 0.0%  base-tile targets   0/572 = 0.0%  false_changes 0
+rules              acc 0.98455 recovery 295/724 = 40.7%  base-tile targets 295/572 = 51.6%  false_changes 1949
+rules_base         acc 0.98667 recovery 323/724 = 44.6%  base-tile targets 323/572 = 56.5%  false_changes 1650
+model_argmax       acc 0.99420 recovery 329/724 = 45.4%  base-tile targets 329/572 = 57.5%  false_changes 497
+rules_base+model@0.5 acc 0.98618 recovery 336/724 = 46.4%  base-tile targets 336/572 = 58.7%  false_changes 1739
+model@0.5          acc 0.99597 recovery 256/724 = 35.4%  base-tile targets 256/572 = 44.8%  false_changes 153
+rules+model@0.5    acc 0.98421 recovery 327/724 = 45.2%  base-tile targets 327/572 = 57.2%  false_changes 2033
+rules_base+model@0.8 acc 0.98646 recovery 329/724 = 45.4%  base-tile targets 329/572 = 57.5%  false_changes 1689
+model@0.8          acc 0.99618 recovery 203/724 = 28.0%  base-tile targets 203/572 = 35.5%  false_changes 67
+rules+model@0.8    acc 0.98444 recovery 317/724 = 43.8%  base-tile targets 317/572 = 55.4%  false_changes 1988
+rules_base+model@0.9 acc 0.98660 recovery 327/724 = 45.2%  base-tile targets 327/572 = 57.2%  false_changes 1666
+model@0.9          acc 0.99615 recovery 164/724 = 22.7%  base-tile targets 164/572 = 28.7%  false_changes 32
+rules+model@0.9    acc 0.98457 recovery 314/724 = 43.4%  base-tile targets 314/572 = 54.9%  false_changes 1965
+rules_base+model@0.95 acc 0.98661 recovery 325/724 = 44.9%  base-tile targets 325/572 = 56.8%  false_changes 1662
+model@0.95         acc 0.99608 recovery 144/724 = 19.9%  base-tile targets 144/572 = 25.2%  false_changes 24
+rules+model@0.95   acc 0.98457 recovery 310/724 = 42.8%  base-tile targets 310/572 = 54.2%  false_changes 1961
+rules_base+model@0.98 acc 0.98665 recovery 324/724 = 44.8%  base-tile targets 324/572 = 56.6%  false_changes 1655
+model@0.98         acc 0.99594 recovery 110/724 = 15.2%  base-tile targets 110/572 = 19.2%  false_changes 11
+rules+model@0.98   acc 0.98458 recovery 305/724 = 42.1%  base-tile targets 305/572 = 53.3%  false_changes 1954
+rules_base+model@0.995 acc 0.98667 recovery 324/724 = 44.8%  base-tile targets 324/572 = 56.6%  false_changes 1651
+model@0.995        acc 0.99576 recovery  76/724 = 10.5%  base-tile targets  76/572 = 13.3%  false_changes 4
+rules+model@0.995  acc 0.98458 recovery 301/724 = 41.6%  base-tile targets 301/572 = 52.6%  false_changes 1950
+identity  [round4_maps] acc 0.99557 recovery   0/553 = 0.0%  base-tile targets   0/553 = 0.0%  false_changes 0
+rules  [round4_maps] acc 0.98507 recovery 295/553 = 53.3%  base-tile targets 295/553 = 53.3%  false_changes 1605
+rules_base  [round4_maps] acc 0.98728 recovery 323/553 = 58.4%  base-tile targets 323/553 = 58.4%  false_changes 1357
+model_argmax  [round4_maps] acc 0.99481 recovery 329/553 = 59.5%  base-tile targets 329/553 = 59.5%  false_changes 424
+rules_base+model@0.5  [round4_maps] acc 0.98674 recovery 336/553 = 60.8%  base-tile targets 336/553 = 60.8%  false_changes 1438
+model@0.5  [round4_maps] acc 0.99646 recovery 256/553 = 46.3%  base-tile targets 256/553 = 46.3%  false_changes 145
+rules+model@0.5  [round4_maps] acc 0.98471 recovery 327/553 = 59.1%  base-tile targets 327/553 = 59.1%  false_changes 1682
+rules_base+model@0.8  [round4_maps] acc 0.98706 recovery 329/553 = 59.5%  base-tile targets 329/553 = 59.5%  false_changes 1391
+model@0.8  [round4_maps] acc 0.99670 recovery 203/553 = 36.7%  base-tile targets 203/553 = 36.7%  false_changes 62
+rules+model@0.8  [round4_maps] acc 0.98498 recovery 317/553 = 57.3%  base-tile targets 317/553 = 57.3%  false_changes 1639
+rules_base+model@0.9  [round4_maps] acc 0.98722 recovery 327/553 = 59.1%  base-tile targets 327/553 = 59.1%  false_changes 1369
+model@0.9  [round4_maps] acc 0.99666 recovery 164/553 = 29.7%  base-tile targets 164/553 = 29.7%  false_changes 28
+rules+model@0.9  [round4_maps] acc 0.98513 recovery 314/553 = 56.8%  base-tile targets 314/553 = 56.8%  false_changes 1617
+rules_base+model@0.95  [round4_maps] acc 0.98723 recovery 325/553 = 58.8%  base-tile targets 325/553 = 58.8%  false_changes 1366
+model@0.95  [round4_maps] acc 0.99655 recovery 144/553 = 26.0%  base-tile targets 144/553 = 26.0%  false_changes 21
+rules+model@0.95  [round4_maps] acc 0.98512 recovery 310/553 = 56.1%  base-tile targets 310/553 = 56.1%  false_changes 1614
+rules_base+model@0.98  [round4_maps] acc 0.98726 recovery 324/553 = 58.6%  base-tile targets 324/553 = 58.6%  false_changes 1361
+model@0.98  [round4_maps] acc 0.99637 recovery 110/553 = 19.9%  base-tile targets 110/553 = 19.9%  false_changes 10
+rules+model@0.98  [round4_maps] acc 0.98512 recovery 305/553 = 55.2%  base-tile targets 305/553 = 55.2%  false_changes 1609
+rules_base+model@0.995  [round4_maps] acc 0.98728 recovery 324/553 = 58.6%  base-tile targets 324/553 = 58.6%  false_changes 1358
+model@0.995  [round4_maps] acc 0.99615 recovery  76/553 = 13.7%  base-tile targets  76/553 = 13.7%  false_changes 4
+rules+model@0.995  [round4_maps] acc 0.98511 recovery 301/553 = 54.4%  base-tile targets 301/553 = 54.4%  false_changes 1606
+identity  [later_maps] acc 0.99413 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 0
+rules  [later_maps] acc 0.98231 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 344
+rules_base  [later_maps] acc 0.98407 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 293
+model_argmax  [later_maps] acc 0.99162 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 73
+rules_base+model@0.5  [later_maps] acc 0.98379 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 301
+model@0.5  [later_maps] acc 0.99385 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 8
+rules+model@0.5  [later_maps] acc 0.98207 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 351
+rules_base+model@0.8  [later_maps] acc 0.98389 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 298
+model@0.8  [later_maps] acc 0.99396 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 5
+rules+model@0.8  [later_maps] acc 0.98214 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 349
+rules_base+model@0.9  [later_maps] acc 0.98393 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 297
+model@0.9  [later_maps] acc 0.99399 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 4
+rules+model@0.9  [later_maps] acc 0.98218 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 348
+rules_base+model@0.95  [later_maps] acc 0.98396 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 296
+model@0.95  [later_maps] acc 0.99402 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 3
+rules+model@0.95  [later_maps] acc 0.98221 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 347
+rules_base+model@0.98  [later_maps] acc 0.98403 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 294
+model@0.98  [later_maps] acc 0.99409 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 1
+rules+model@0.98  [later_maps] acc 0.98228 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 345
+rules_base+model@0.995  [later_maps] acc 0.98407 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 293
+model@0.995  [later_maps] acc 0.99413 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 0
+rules+model@0.995  [later_maps] acc 0.98231 recovery   0/171 = 0.0%  base-tile targets   0/ 19 = 0.0%  false_changes 344
+
+# 5-fold leave-seeds-out over 37 maps: round 4 (30) + 6018 + 7000-7005 (7002 from round 7d supersedes the round-7 copy).
+# nv=103: tile ids >=102 (tiles he drew later) are one "other" class the model can never emit or edit.
+# "rules" = ring-1 patch miner (main_model.learn_patches) re-learned on the training folds. It is NOT the
+# shipped round 6/7/7d cap templates (those replay verbatim on hand-fixed seeds, so they cannot be held out).
+# rules_base = same patches, dropping those that emit ids >=102.
+# Final r7d model: trained on all 37 maps, w_changed 8, 60 epochs, default gate 0.95.

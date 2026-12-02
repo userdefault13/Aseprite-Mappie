@@ -32,7 +32,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 WALK = (15, 16, 101)
-NV = 102          # L1 ids 0..101
+NV = 102          # base L1 ids 0..101 (r4 model). Newer models use NV_NEW: class 102 = "tile id >= 102"
+NV_NEW = 103      # (tiles he drew later; ids are assigned per catalog so they can never be emitted)
 RADIUS = 4        # four 3x3 convs
 HID = 64
 EMB = 16
@@ -47,11 +48,19 @@ def norm_ids(a: np.ndarray) -> np.ndarray:
 
 # --------------------------------------------------------------------------- data
 
-def load_seeds(data_dir) -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
+def clip_ids(a: np.ndarray, nv: int) -> np.ndarray:
+    """ids >= NV collapse to the "other tile" class (nv-1) when the model has one, else to empty."""
+    return np.where(a < NV, a, nv - 1 if nv > NV else 0)
+
+
+def load_seeds(*data_dirs) -> Dict[int, Tuple[np.ndarray, np.ndarray]]:
+    """Per-seed (generated, fixed) L1 id grids. A seed present in several dirs keeps the LAST dir's
+    copy (pass older rounds first)."""
     out = {}
-    for f in sorted(glob.glob(str(Path(data_dir) / "seed*.npz"))):
-        d = np.load(f)
-        out[int(Path(f).stem[4:])] = (d["l1_gen"].astype(np.int64), d["l1_fixed"].astype(np.int64))
+    for data_dir in data_dirs:
+        for f in sorted(glob.glob(str(Path(data_dir) / "seed*.npz"))):
+            d = np.load(f)
+            out[int(Path(f).stem[4:])] = (d["l1_gen"].astype(np.int64), d["l1_fixed"].astype(np.int64))
     return out
 
 
@@ -70,11 +79,12 @@ def _conv3(x: np.ndarray, w: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 def forward_np(P: Dict[str, np.ndarray], ids: np.ndarray) -> np.ndarray:
     """ids (H,W) normalised -> class probabilities (NV,H,W)."""
+    nv = P["emb"].shape[0]
     x = P["emb"][ids].transpose(2, 0, 1)
     for i in range(4):
         x = np.maximum(_conv3(x, P["w{}".format(i)], P["b{}".format(i)]), 0.0)
     logits = np.einsum("oc,chw->ohw", P["wo"], x) + P["bo"][:, None, None]
-    logits = logits + float(P["alpha"]) * np.eye(NV, dtype=np.float32)[ids].transpose(2, 0, 1)
+    logits = logits + float(P["alpha"]) * np.eye(nv, dtype=np.float32)[ids].transpose(2, 0, 1)
     logits = logits - logits.max(axis=0, keepdims=True)
     e = np.exp(logits)
     return e / e.sum(axis=0, keepdims=True)
@@ -110,11 +120,11 @@ def correct_l1(l1: np.ndarray, P: Dict[str, np.ndarray], trio: Tuple[int, int, i
     for the 3-wide check."""
     tau = P["tau"] if tau is None else tau
     out = l1.copy()
-    ids = norm_ids(l1)
-    ids = np.where(ids < NV, ids, 0)
+    nv = P["emb"].shape[0]
+    ids = clip_ids(norm_ids(l1), nv)
     prob = forward_np(P, ids)
     allow = P["allow"]                                            # (NV,NV) bool: gen -> fixed seen
-    cur = np.eye(NV, dtype=bool)[ids].transpose(2, 0, 1)
+    cur = np.eye(nv, dtype=bool)[ids].transpose(2, 0, 1)
     alt = np.where(cur, -1.0, prob)
     pred = alt.argmax(axis=0)
     conf = alt.max(axis=0)
@@ -184,23 +194,23 @@ def _torch():
     return torch, nn
 
 
-def make_net():
+def make_net(nv: int = NV):
     torch, nn = _torch()
 
     class Net(nn.Module):
         def __init__(self):
             super().__init__()
-            self.emb = nn.Embedding(NV, EMB)
+            self.emb = nn.Embedding(nv, EMB)
             ch = [EMB, HID, HID, HID, HID]
             self.convs = nn.ModuleList([nn.Conv2d(ch[i], ch[i + 1], 3, padding=1) for i in range(4)])
-            self.out = nn.Conv2d(HID, NV, 1)
+            self.out = nn.Conv2d(HID, nv, 1)
             self.alpha = nn.Parameter(torch.tensor(4.0))
 
         def forward(self, ids):                                   # (B,H,W) long
             x = self.emb(ids).permute(0, 3, 1, 2)
             for c in self.convs:
                 x = torch.relu(c(x))
-            return self.out(x) + self.alpha * torch.nn.functional.one_hot(ids, NV).permute(0, 3, 1, 2).float()
+            return self.out(x) + self.alpha * torch.nn.functional.one_hot(ids, nv).permute(0, 3, 1, 2).float()
 
     return Net()
 
@@ -213,17 +223,16 @@ def pick_device():
 
 
 def train_net(pairs: Sequence[Tuple[np.ndarray, np.ndarray]], epochs: int = 60, lr: float = 3e-3,
-              w_changed: float = 8.0, seed: int = 0, device: Optional[str] = None, bs: int = 6):
+              w_changed: float = 8.0, seed: int = 0, device: Optional[str] = None, bs: int = 6,
+              nv: int = NV):
     torch, nn = _torch()
     torch.manual_seed(seed)
     rng = np.random.RandomState(seed)
     device = device or pick_device()
-    net = make_net().to(device)
+    net = make_net(nv).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-2)
-    X = torch.tensor(np.stack([norm_ids(g) for g, _ in pairs]), dtype=torch.long)
-    Y = torch.tensor(np.stack([norm_ids(f) for _, f in pairs]), dtype=torch.long)
-    X = X.clamp(max=NV - 1)
-    Y = Y.clamp(max=NV - 1)
+    X = torch.tensor(np.stack([clip_ids(norm_ids(g), nv) for g, _ in pairs]), dtype=torch.long)
+    Y = torch.tensor(np.stack([clip_ids(norm_ids(f), nv) for _, f in pairs]), dtype=torch.long)
     Wt = torch.where(X != Y, torch.tensor(w_changed), torch.tensor(1.0))
     n = X.shape[0]
     for ep in range(epochs):
@@ -257,8 +266,9 @@ def export(net, allow: np.ndarray, tau: float) -> Dict[str, np.ndarray]:
     return P
 
 
-def allow_matrix(pairs) -> np.ndarray:
-    A = np.zeros((NV, NV), dtype=bool)
+def allow_matrix(pairs, nv: int = NV) -> np.ndarray:
+    """(gen -> fixed) swaps he made. Never allows emitting or editing the "other tile" class."""
+    A = np.zeros((nv, nv), dtype=bool)
     for g, f in pairs:
         gn, fn = norm_ids(g), norm_ids(f)
         m = gn != fn
@@ -281,7 +291,10 @@ def score(gens, fixeds, outs) -> dict:
                 recovered=int(((on == fn) & chg).sum()),
                 recovery=float(((on == fn) & chg).sum() / max(1, chg.sum())),
                 false_changes=int(wrong_change.sum()),
-                wrong_on_changed=int(((on != fn) & chg).sum()))
+                wrong_on_changed=int(((on != fn) & chg).sum()),
+                # changed cells whose target is a base tile (<102): the only ones the model may emit
+                changed_base=int((chg & (fn < NV)).sum()),
+                recovered_base=int(((on == fn) & chg & (fn < NV)).sum()))
 
 
 def make_folds(seeds: Sequence[int], k: int, rs: int = 0) -> List[List[int]]:
@@ -290,30 +303,36 @@ def make_folds(seeds: Sequence[int], k: int, rs: int = 0) -> List[List[int]]:
     return [sorted(s[i::k]) for i in range(k)]
 
 
-def cv(data_dir, k: int = 5, taus=(0.5, 0.8, 0.9, 0.95, 0.98, 0.995), epochs: int = 60,
+def cv(data_dir, k: int = 5, nv: int = NV, taus=(0.5, 0.8, 0.9, 0.95, 0.98, 0.995), epochs: int = 60,
        w_changed: float = 8.0, device: Optional[str] = None) -> dict:
-    data = load_seeds(data_dir)
+    data = load_seeds(*data_dir) if isinstance(data_dir, (list, tuple)) else load_seeds(data_dir)
     seeds = sorted(data)
     folds = make_folds(seeds, k)
-    pooled = {name: ([], [], []) for name in ("identity", "rules", "model_argmax")}
+    pooled = {name: ([], [], []) for name in ("identity", "rules", "rules_base", "model_argmax")}
     for t in taus:
+        pooled["rules_base+model@%g" % t] = ([], [], [])
         pooled["model@%g" % t] = ([], [], [])
         pooled["rules+model@%g" % t] = ([], [], [])
     t0 = time.time()
+    order: List[int] = []   # seed of every pooled entry (same order in every list)
     for fi, test in enumerate(folds):
         train = [s for s in seeds if s not in test]
         pairs = [data[s] for s in train]
-        net = train_net(pairs, epochs=epochs, w_changed=w_changed, device=device, seed=fi)
-        allow = allow_matrix(pairs)
+        net = train_net(pairs, epochs=epochs, w_changed=w_changed, device=device, seed=fi, nv=nv)
+        allow = allow_matrix(pairs, nv)
         P = export(net, allow, 0.5)
         patches = learn_patches(pairs)
+        # "base" rules: only patches that emit tiles the generator can name (ids < 102)
+        base_patches = [q for q in patches if (q["fixed"][q["chg"]] < NV).all()]
         for s in test:
             g, f = data[s]
             r = apply_rules(g, patches)
+            rb = apply_rules(g, base_patches)
+            order.append(s)
             # raw model argmax (no gating) for reference
-            pr = forward_np(P, np.where(norm_ids(g) < NV, norm_ids(g), 0)).argmax(axis=0)
+            pr = forward_np(P, clip_ids(norm_ids(g), nv)).argmax(axis=0)
             raw = np.where(pr == 15, np.where(np.isin(g, WALK), g, 15), pr)
-            for name, o in (("identity", g), ("rules", r), ("model_argmax", raw)):
+            for name, o in (("identity", g), ("rules", r), ("rules_base", rb), ("model_argmax", raw)):
                 pooled[name][0].append(g); pooled[name][1].append(f); pooled[name][2].append(o)
             for t in taus:
                 m, _ = correct_l1(g, P, tau=t)
@@ -325,8 +344,19 @@ def cv(data_dir, k: int = 5, taus=(0.5, 0.8, 0.9, 0.95, 0.98, 0.995), epochs: in
                 rm = np.where(frozen, r, mm)
                 pooled["rules+model@%g" % t][0].append(g); pooled["rules+model@%g" % t][1].append(f)
                 pooled["rules+model@%g" % t][2].append(rm)
+                frozen_b = norm_ids(rb) != norm_ids(g)
+                mb, _ = correct_l1(g, P, tau=t, frozen=_dilate(frozen_b))
+                rbm = np.where(frozen_b, rb, mb)
+                pooled["rules_base+model@%g" % t][0].append(g); pooled["rules_base+model@%g" % t][1].append(f)
+                pooled["rules_base+model@%g" % t][2].append(rbm)
         print("fold {} done ({:.0f}s, device {})".format(fi, time.time() - t0, device or pick_device()), flush=True)
     res = {name: score(*v) for name, v in pooled.items()}
+    # slices: the original round-4 maps vs the later (6018 / 7000-7005) maps
+    for tag, pick in (("round4_maps", [i for i, sd in enumerate(order) if sd < 5000]),
+                      ("later_maps", [i for i, sd in enumerate(order) if sd >= 5000])):
+        if pick:
+            for name, v in pooled.items():
+                res["{}  [{}]".format(name, tag)] = score(*[[x[i] for i in pick] for x in v])
     res["folds"] = folds
     return res
 
@@ -349,14 +379,16 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="main_model")
     sub = p.add_subparsers(dest="cmd", required=True)
     pc = sub.add_parser("cv")
-    pc.add_argument("--data", type=Path, required=True)
+    pc.add_argument("--data", type=Path, required=True, nargs="+")
+    pc.add_argument("--nv", type=int, default=NV)
     pc.add_argument("--folds", type=int, default=5)
     pc.add_argument("--epochs", type=int, default=60)
     pc.add_argument("--w-changed", type=float, default=8.0)
     pc.add_argument("--device", default=None)
     pc.add_argument("--json", type=Path, default=None)
     pt = sub.add_parser("train")
-    pt.add_argument("--data", type=Path, required=True)
+    pt.add_argument("--data", type=Path, required=True, nargs="+")
+    pt.add_argument("--nv", type=int, default=NV)
     pt.add_argument("--out", type=Path, required=True)
     pt.add_argument("--tau", type=float, default=0.95)
     pt.add_argument("--epochs", type=int, default=60)
@@ -364,19 +396,21 @@ def main(argv=None) -> int:
     pt.add_argument("--device", default=None)
     a = p.parse_args(argv)
     if a.cmd == "cv":
-        r = cv(a.data, a.folds, epochs=a.epochs, w_changed=a.w_changed, device=a.device)
+        r = cv(a.data, a.folds, nv=a.nv, epochs=a.epochs, w_changed=a.w_changed, device=a.device)
         for k, v in r.items():
             if k != "folds":
-                print("{:18s} acc {:.5f} recovery {:3d}/{:3d} = {:.1%}  false_changes {}".format(
-                    k, v["acc"], v["recovered"], v["changed"], v["recovery"], v["false_changes"]))
+                print("{:18s} acc {:.5f} recovery {:3d}/{:3d} = {:.1%}  base-tile targets {:3d}/{:3d} = {:.1%}  false_changes {}".format(
+                    k, v["acc"], v["recovered"], v["changed"], v["recovery"],
+                    v["recovered_base"], v["changed_base"], v["recovered_base"] / max(1, v["changed_base"]),
+                    v["false_changes"]))
         if a.json:
             a.json.write_text(json.dumps(r, indent=1))
         return 0
-    data = load_seeds(a.data)
+    data = load_seeds(*a.data)
     pairs = [data[s] for s in sorted(data)]
     t0 = time.time()
-    net = train_net(pairs, epochs=a.epochs, w_changed=a.w_changed, device=a.device)
-    P = export(net, allow_matrix(pairs), a.tau)
+    net = train_net(pairs, epochs=a.epochs, w_changed=a.w_changed, device=a.device, nv=a.nv)
+    P = export(net, allow_matrix(pairs, a.nv), a.tau)
     np.savez_compressed(a.out, **P)
     print("trained {} maps in {:.0f}s -> {} ({} KB)".format(
         len(pairs), time.time() - t0, a.out, Path(a.out).stat().st_size // 1024))
