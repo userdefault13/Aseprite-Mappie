@@ -269,6 +269,8 @@ class Catalog:
     l1_in_l2: Dict[int, int] = field(default_factory=dict)  # L1 S-face id -> pixel-exact copy id in the L2 tileset
     foot_templates: List[dict] = field(default_factory=list)  # round-7 octagon foot templates (L2, stored ids)
     bottom_row: Optional[dict] = None  # round-7 grass-free south-row rule
+    bump_templates: List[dict] = field(default_factory=list)  # round-7d bump-out templates (L1+L2, stored ids)
+    fixed_seeds: Dict[int, dict] = field(default_factory=dict)  # round-7d hand-fixed seeds replayed verbatim
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -353,6 +355,7 @@ def build_catalog(root=None) -> Catalog:
     attach_learned_r6(cat)
     attach_l1_copies(cat)
     attach_learned_r7(cat)
+    attach_learned_r7d(cat)
     return cat
 
 
@@ -780,6 +783,117 @@ def apply_foot_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
                     rep["cells"] += 1
     if touched is not None:
         touched |= used
+    return rep
+
+
+# ---------------------------------------------------------------------------
+# Round 7d: bump-outs where an L2 mountain sits on the L1 plateau (Julius, 2026-12-02)
+# ---------------------------------------------------------------------------
+LEARNED_R7D_NAME = "main_learned_r7d.json"
+BUMP_MIN_CELLS = 3
+
+
+def attach_learned_r7d(cat: Catalog) -> None:
+    """Append his new tiles pixel-exact (json ids 4000+ = new L1 tiles, 5000+ = new L2 tiles), load the
+    cap-anchored bump-out templates and the per-seed verbatim fixes."""
+    path = Path(__file__).with_name(LEARNED_R7D_NAME)
+    if not path.exists():
+        return
+    d = json.loads(path.read_text())
+    idmap: Dict[int, int] = {}
+    for lv in (1, 2):
+        ts = cat.ase.tilesets[lv - 1]
+        shp = ts.tiles.shape[1:]
+        nts = [t for t in d.get("new_tiles", []) if int(t["level"]) == lv]
+        tiles = [np.frombuffer(base64.b64decode(t["rgba_b64"]), np.uint8).reshape(shp).copy() for t in nts]
+        for t, i in zip(nts, _append_tiles(cat, lv - 1, tiles)):
+            idmap[int(t["id"])] = int(i)
+
+    def m(v: int) -> int:
+        return idmap.get(int(v), int(v)) if v >= 4000 else int(v)
+
+    cat.bump_templates = []
+    for q in d.get("bump_templates", []):
+        f2 = np.array([[m(v) if v >= 0 else -1 for v in row] for row in q["fixed_l2"]], dtype=np.int64)
+        f1 = np.array([[m(v) if v >= 0 else -1 for v in row] for row in q["fixed_l1"]], dtype=np.int64)
+        if int((f2 >= 0).sum() + (f1 >= 0).sum()) < BUMP_MIN_CELLS:
+            continue
+        cat.bump_templates.append(dict(
+            id=q["id"], kind=q["kind"], side=q["side"], y_off=int(q["y_off"]), x_off=int(q["x_off"]),
+            group=q["id"].split("_", 2)[2], ctx_l2=np.array(q["ctx_l2"], dtype=np.int64), ctx_l1=np.array(q["ctx_l1"], dtype=np.int64),
+            fixed_l2=f2, fixed_l1=f1))
+    cat.fixed_seeds = {int(k): dict(l1=[(y, x, m(v)) for y, x, v in e["l1"]], l2=[(y, x, m(v)) for y, x, v in e["l2"]])
+                       for k, e in d.get("fixed_seeds", {}).items()}
+
+
+def apply_bump_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
+                         octs: List[Tuple[int, int, int]], rects: List[Tuple[int, int, int]],
+                         seed: int) -> dict:
+    """Replay his bump-out fix wherever an L2 mountain (octagon or peak/rect cap) matches what he fixed.
+
+    Templates are anchored to the cap: octagons by the left (W) or right (E) edge and the cap top row, rect
+    peaks by their left edge and south-face row.  A template fires when the generated L2 around the cells he
+    changed (walkable-normalised; replaced cells only need to hold some L2 tile) and the L1 under them match
+    what he edited; then his ids are copied onto L2 (and L1 where he changed L1 geometry).  Everything matches
+    against the pre-pass state, after the r6/r7 passes.  Seeds he reviewed by hand skip the templates and replay verbatim."""
+    rep = dict(templates=0, cells=0, done=[], verbatim=0)
+    if not (cat.bump_templates or cat.fixed_seeds):
+        return rep
+    walk2, walk1 = cat.walkable_l2, cat.walkable_l1
+    n2 = l2.copy(); n2[np.isin(n2, walk2)] = walk2[0]
+    n1 = l1.copy(); n1[np.isin(n1, walk1)] = walk1[0]
+    H, Wd = l2.shape
+    used = np.zeros((H, Wd), dtype=bool)
+    hits = []
+    caps = [] if int(seed) in cat.fixed_seeds else [("oct", x0, y0, wtot) for (x0, y0, wtot) in octs] + [("rect", x0, ys, wtot) for (x0, ys, wtot) in rects]
+    # seeds he fixed (or reviewed and left alone) replay verbatim only; templates are for every other seed
+    for kind, x0, y0, wtot in caps:
+        for q in cat.bump_templates:
+            if q["kind"] != kind:
+                continue
+            ax = x0 + wtot - 1 if q["side"] == "E" else x0
+            by, bx = y0 + q["y_off"], ax + q["x_off"]
+            h, w = q["ctx_l2"].shape
+            if by < 0 or bx < 0 or by + h > H or bx + w > Wd:
+                continue
+            c2 = q["ctx_l2"]; w2 = n2[by:by + h, bx:bx + w]
+            any_ = c2 == -3; k2 = c2 >= 0
+            if not ((w2[k2] == c2[k2]).all() and (w2[any_] != 0).all()):
+                continue
+            c1 = q["ctx_l1"]; w1 = n1[by:by + h, bx:bx + w]
+            pin = (c1 >= 0) & (c1 < 1000); pres = c1 >= 1000
+            if not (w1[pin] == c1[pin]).all():
+                continue
+            if not ((w1[pres] != 0) == ((c1[pres] - 1000) != 0)).all():
+                continue
+            hits.append((q, by, bx, (kind, x0, y0)))
+    # both halves of a cap (W + E) fire together or not at all: a half-rebuilt cap would not match what he drew
+    need = Counter(q["group"] for q in cat.bump_templates)
+    got = Counter((q["group"], cap) for q, _by, _bx, cap in hits)
+    hits = [h for h in hits if got[(h[0]["group"], h[3])] == need[h[0]["group"]]]
+    for q, by, bx, cap in hits:
+        y2, x2 = np.where(q["fixed_l2"] >= 0)
+        y1, x1 = np.where(q["fixed_l1"] >= 0)
+        cells = [(by + a, bx + b) for a, b in zip(y2, x2)] + [(by + a, bx + b) for a, b in zip(y1, x1)]
+        if any(used[c] for c in cells):
+            continue
+        l2[by + y2, bx + x2] = q["fixed_l2"][y2, x2]
+        l1[by + y1, bx + x1] = q["fixed_l1"][y1, x1]
+        for c in cells:
+            used[c] = True
+        rep["templates"] += 1
+        rep["cells"] += len(cells)
+        rep["done"].append((q["id"],) + cap)
+    fx = cat.fixed_seeds.get(int(seed))
+    if fx:
+        for y, x, v in fx["l2"]:
+            if l2[y, x] != v:
+                l2[y, x] = v
+                rep["verbatim"] += 1
+        for y, x, v in fx["l1"]:
+            if l1[y, x] != v:
+                l1[y, x] = v
+                rep["verbatim"] += 1
     return rep
 
 
@@ -2166,6 +2280,10 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
             floor_rep["feather_l1"] = apply_foot_templates(l1, l2, cat, octs, touched)
         else:
             floor_rep["feather_l1"] = dict(feet=0, cells=0, W=0, E=0, unresolved=0, unresolved_cells=[], done=[])
+        if feather_l1 and (cat.bump_templates or cat.fixed_seeds) and int(seed) not in R6_HAND_FIXED_SEEDS:
+            floor_rep["bump"] = apply_bump_templates(l1, l2, cat, octs, rects, seed)
+        else:
+            floor_rep["bump"] = dict(templates=0, cells=0, done=[], verbatim=0)
         floor_rep["bands"] = l2_band_stats(l2)
     else:
         floor_rep = connect_floor_diagonals(l1.copy(), l2.copy(), [], cat, [])
