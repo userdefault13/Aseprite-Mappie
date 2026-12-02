@@ -899,6 +899,140 @@ def apply_bump_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
     return rep
 
 
+# ---------------------------------------------------------------------------
+# Round 7f: south-face rule.  Where an L2 cap's foot meets the L1 floor along a south face, reuse his
+# own 45 deg fixes (7002 wedge feet, 7005 diagonal band runs, 7003/7004 V tip, 7000/7001 feet) on every
+# cap they have not already fired on, with the template slid a few tiles along the plateau edge.
+# ---------------------------------------------------------------------------
+SOUTH_MAX_SHIFT = 8
+
+
+def _south_groups(cat: Catalog) -> List[dict]:
+    """His stored south fixes as all-or-nothing groups: bump groups (W+E halves of one cap, or a peak) and
+    the 7002 foot fixes (W wedge; E shoulder + E foot)."""
+    out = []
+    by: Dict[str, List[dict]] = {}
+    for q in cat.bump_templates:
+        by.setdefault("bump:" + q["group"] + ":" + q["kind"], []).append(dict(q, src="bump", cell_kind=q["kind"]))
+    for k, v in by.items():
+        out.append(dict(id=k, kind=v[0]["cell_kind"], templates=v))
+    fw = [dict(q, src="foot", kind="oct") for q in cat.foot_templates if q["side"] == "W"]
+    fe = [dict(q, src="foot", kind="oct") for q in cat.foot_templates if q["side"] == "E"]
+    for nm, v in (("foot:W", fw), ("foot:E", fe)):
+        if v:
+            out.append(dict(id=nm, kind="oct", templates=v))
+    return out
+
+
+def _tmpl_fixed(q: dict) -> Tuple[np.ndarray, np.ndarray]:
+    """(fixed_l2, fixed_l1), -1 where he did not touch the cell, for bump and foot templates alike."""
+    if q["src"] == "bump":
+        return q["fixed_l2"], q["fixed_l1"]
+    return q["fixed"], np.full(q["fixed"].shape, -1, dtype=np.int64)
+
+
+def _tmpl_match(q: dict, n1: np.ndarray, n2: np.ndarray, by: int, bx: int) -> bool:
+    H, Wd = n2.shape
+    h, w = q["ctx_l2"].shape
+    if by < 0 or bx < 0 or by + h > H or bx + w > Wd:
+        return False
+    c2 = q["ctx_l2"]; w2 = n2[by:by + h, bx:bx + w]
+    any_ = c2 == -3; k2 = c2 >= 0
+    if not ((w2[k2] == c2[k2]).all() and (w2[any_] != 0).all()):
+        return False
+    c1 = q["ctx_l1"]; w1 = n1[by:by + h, bx:bx + w]
+    pin = (c1 >= 0) & (c1 < 1000); pres = c1 >= 1000
+    if not (w1[pin] == c1[pin]).all():
+        return False
+    return bool(((w1[pres] != 0) == ((c1[pres] - 1000) != 0)).all())
+
+
+def apply_south_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
+                          octs: List[Tuple[int, int, int]], rects: List[Tuple[int, int, int]],
+                          prior: Optional[List[Tuple[int, int]]] = None, max_shift: int = SOUTH_MAX_SHIFT) -> dict:
+    """South-face connector.  For every cap that none of his exact templates fired on, try each stored south
+    fix (all halves of a group must match) slid by up to max_shift tiles in y and x from the cap anchor,
+    smallest slide first.  The match is the same exact id/presence test the cap-anchored templates use, so it
+    only fires on geometry he has already fixed; then his ids are copied (L2, and L1 where he changed it).
+    Hand-fixed seeds never get here (they replay verbatim)."""
+    rep = dict(templates=0, cells=0, done=[], caps=0)
+    groups = _south_groups(cat)
+    if not groups:
+        return rep
+    walk2, walk1 = cat.walkable_l2, cat.walkable_l1
+    n2 = l2.copy(); n2[np.isin(n2, walk2)] = walk2[0]
+    n1 = l1.copy(); n1[np.isin(n1, walk1)] = walk1[0]
+    H, Wd = l2.shape
+    used = np.zeros((H, Wd), dtype=bool)
+    fired = {(int(a), int(b)) for a, b in (prior or [])}
+    caps = [("oct", x0, y0, wtot) for (x0, y0, wtot) in octs] + [("rect", x0, ys, wtot) for (x0, ys, wtot) in rects]
+    shifts = sorted(((dy, dx) for dy in range(-max_shift, max_shift + 1) for dx in range(-max_shift, max_shift + 1)),
+                    key=lambda t: (abs(t[0]) + abs(t[1]), abs(t[0]), t[0], t[1]))
+    for kind, x0, y0, wtot in caps:
+        if (x0, y0) in fired:
+            continue
+        for g in groups:
+            if g["kind"] != kind:
+                continue
+            picks = []
+            for q in g["templates"]:
+                ax = x0 + wtot - 1 if q["side"] == "E" else x0
+                hit = None
+                for dy, dx in shifts:
+                    by, bx = y0 + q["y_off"] + dy, ax + q["x_off"] + dx
+                    if _tmpl_match(q, n1, n2, by, bx):
+                        hit = (by, bx, dy, dx); break
+                if hit is None:
+                    picks = None; break
+                picks.append((q, hit))
+            if not picks:
+                continue
+            plan = []
+            ok = True
+            for q, (by, bx, dy, dx) in picks:
+                f2, f1 = _tmpl_fixed(q)
+                y2, x2 = np.where(f2 >= 0); y1, x1 = np.where(f1 >= 0)
+                cells = [(by + a, bx + b) for a, b in zip(y2, x2)] + [(by + a, bx + b) for a, b in zip(y1, x1)]
+                if any(used[c] for c in cells) or any(not (0 <= c[0] < H and 0 <= c[1] < Wd) for c in cells):
+                    ok = False; break
+                plan.append((q, by, bx, dy, dx, f2, f1, y2, x2, y1, x1, cells))
+            if not ok:
+                continue
+            for q, by, bx, dy, dx, f2, f1, y2, x2, y1, x1, cells in plan:
+                l2[by + y2, bx + x2] = f2[y2, x2]
+                l1[by + y1, bx + x1] = f1[y1, x1]
+                for c in cells:
+                    used[c] = True
+                rep["templates"] += 1
+                rep["cells"] += len(cells)
+                rep["done"].append((q["id"], kind, x0, y0, dy, dx))
+            rep["caps"] += 1
+            break          # one south fix per cap
+    return rep
+
+
+def south_gaps(l1: np.ndarray, l2: np.ndarray) -> Dict[str, List[List[Tuple[int, int]]]]:
+    """Classify the floor junctions that still sit on a south face after the passes (read-only report).
+      square_wall_foot : vertical L2 wall (25/34/33/38) still stacked on the L1 floor, no 45 deg connector
+      south_row_on_grass: L2 S-face bottom row (6/7/111/112) whose 3x3 holds L1 floor but no L1 under it
+      wing_ok          : already a 45 deg S wing (68/79) on the L1 floor
+    No template of his covers the first two for an arbitrary plateau edge; see the round-7f notes."""
+    out: Dict[str, List[List[Tuple[int, int]]]] = {"square_wall_foot": [], "south_row_on_grass": [], "wing_ok": []}
+    south_ids = {6, 7, 111, 112}
+    for j in floor_junctions(l1, l2):
+        ids = {int(l2[c]) for c in j["cells"]}
+        if j["kind"] == "wall_foot":
+            if _square_step(l2, j["cells"]):
+                out["square_wall_foot"].append(j["cells"])
+        elif ids & south_ids and not ids & WING_L2:
+            under = [l1[min(l1.shape[0] - 1, y + 1), x] for (y, x) in j["cells"] if int(l2[y, x]) in south_ids]
+            if under and all(int(u) == 0 for u in under):
+                out["south_row_on_grass"].append(j["cells"])
+        elif j["kind"] == "wing":
+            out["wing_ok"].append(j["cells"])
+    return out
+
+
 def apply_l2_patches(l2: np.ndarray, patches: List[dict], walk: Tuple[int, int, int],
                      touched: Optional[np.ndarray] = None) -> int:
     """Replay his round-6 feathering: where the generated L2 ids (walkable-normalised) equal the
@@ -2195,7 +2329,7 @@ EDGE_MARGIN = 3
 
 
 def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, model=None,
-             floor_rule: bool = True, feather_l1: bool = True) -> dict:
+             floor_rule: bool = True, feather_l1: bool = True, south_rule: bool = True) -> dict:
     # Shape/placement stream is independent of part-picking so a seed keeps the
     # same coarse mask and cap position when stamp rules change.
     rng = random.Random(int(seed))
@@ -2286,6 +2420,14 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
             floor_rep["bump"] = apply_bump_templates(l1, l2, cat, octs, rects, seed)
         else:
             floor_rep["bump"] = dict(templates=0, cells=0, done=[], verbatim=0)
+        if (south_rule and feather_l1 and int(seed) not in R6_HAND_FIXED_SEEDS
+                and int(seed) not in cat.fixed_seeds):
+            # caps an exact template already fired on: foot done = (id, x0, y0), bump done = (id, kind, x0, y0)
+            prior = [(int(d[1]), int(d[2])) for d in floor_rep["feather_l1"].get("done", [])]
+            prior += [(int(d[2]), int(d[3])) for d in floor_rep["bump"].get("done", [])]
+            floor_rep["south"] = apply_south_templates(l1, l2, cat, octs, rects, prior)
+        else:
+            floor_rep["south"] = dict(templates=0, cells=0, done=[], caps=0)
         floor_rep["bands"] = l2_band_stats(l2)
     else:
         floor_rep = connect_floor_diagonals(l1.copy(), l2.copy(), [], cat, [])
@@ -2610,6 +2752,11 @@ def main(argv=None) -> int:
             kinds = Counter(j["kind"] for j in js)
             print("{} junctions {} (wall_foot {}, wing {}, n_rim {})  square steps left {}".format(
                 f.stem, len(js), kinds["wall_foot"], kinds["wing"], kinds["n_rim"], len(sq)))
+            sg = south_gaps(l1_, l2_)
+            print("    south: square_wall_foot {}  south_row_on_grass {}  wing_ok {}".format(
+                len(sg["square_wall_foot"]), len(sg["south_row_on_grass"]), len(sg["wing_ok"])))
+            tot["south_square_wall_foot"] += len(sg["square_wall_foot"])
+            tot["south_row_on_grass"] += len(sg["south_row_on_grass"])
             tot["junctions"] += len(js)
             tot["square_steps_left"] += len(sq)
         print("TOTAL", dict(tot))
