@@ -2329,7 +2329,8 @@ EDGE_MARGIN = 3
 
 
 def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, model=None,
-             floor_rule: bool = True, feather_l1: bool = True, south_rule: bool = True) -> dict:
+             floor_rule: bool = True, feather_l1: bool = True, south_rule: bool = True,
+             l1_only: bool = False) -> dict:
     # Shape/placement stream is independent of part-picking so a seed keeps the
     # same coarse mask and cap position when stamp rules change.
     rng = random.Random(int(seed))
@@ -2347,7 +2348,8 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
     # Place L2 from the stamped L1 occupancy *before* U-notch hole-fills so
     # the cap position stays stable when stamp rules change.
     # L2 on the plateau (layer 2 only; L1 stays complete underneath)
-    caps, l2_kinds = make_l2_on_l1(l1, rng, margin=4)
+    # l1_only (round 8): base mountain only, no L2 caps, so nothing on L1 depends on an L2 cap
+    caps, l2_kinds = ([], []) if l1_only else make_l2_on_l1(l1, rng, margin=4)
     floors = []
     octs: List[Tuple[int, int, int]] = []
     rects: List[Tuple[int, int, int]] = []
@@ -2746,7 +2748,11 @@ def main(argv=None) -> int:
         tot = Counter()
         for f in sorted(Path(args.round_dir).glob("seed*.aseprite")):
             a = read(f)
-            l1_, l2_ = place_tilemap(a, "Layer 1"), place_tilemap(a, "Layer 2")
+            l1_ = place_tilemap(a, "Layer 1")
+            try:
+                l2_ = place_tilemap(a, "Layer 2")
+            except Exception:       # layer-1-only files (round 8) have no Layer 2
+                l2_ = np.zeros_like(l1_)
             js = floor_junctions(l1_, l2_)
             sq = [j for j in js if j["kind"] == "wall_foot" and _square_step(l2_, j["cells"])]
             kinds = Counter(j["kind"] for j in js)
