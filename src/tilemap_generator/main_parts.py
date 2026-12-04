@@ -44,6 +44,19 @@ REF_CANDIDATES = (
 )
 WALKABLE_L1 = (15, 16, 101)  # stored L1 ids: pathway / plateau top
 
+# Round 9b (Julius t182u, 2026-12-04): walkable flat mountain plateau for ALL levels, stored L1
+# (main tileset, tileset 0) ids.  Corners frame the plateau, 15/16 checker the interior, 101 is
+# the plain flat plateau fill (single tan colour, no speckle; the third walkable swatch).
+PLATEAU_TILES = {
+    14: "NW corner",
+    17: "NE corner",
+    37: "SW corner",
+    38: "SE corner",
+    15: "interior checker A",
+    16: "interior checker B",
+    101: "interior plain fill",
+}
+
 # 4-neighbor bits: N=1 E=2 S=4 W=8
 NBIT, EBIT, SBIT, WBIT = 1, 2, 4, 8
 MASK_NW, MASK_NE, MASK_SW, MASK_SE = 6, 12, 3, 9   # S|E, S|W, N|E, N|W
@@ -272,6 +285,8 @@ class Catalog:
     bump_templates: List[dict] = field(default_factory=list)  # round-7d bump-out templates (L1+L2, stored ids)
     fixed_seeds: Dict[int, dict] = field(default_factory=dict)  # round-7d hand-fixed seeds replayed verbatim
     u_templates: Dict[str, dict] = field(default_factory=dict)  # round-8m/8p approved L2 U-mountain templates (stored ids); load only, never auto-placed
+    plateau_l1: Dict[int, str] = field(default_factory=dict)  # round-9b PLATEAU_TILES (L1 ids -> role), all levels
+    plateau_l2: Dict[int, Optional[int]] = field(default_factory=dict)  # L1 plateau id -> pixel-exact L2 tileset id (None if absent; nothing appended)
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -358,6 +373,7 @@ def build_catalog(root=None) -> Catalog:
     attach_learned_r7(cat)
     attach_learned_r7d(cat)
     attach_learned_r8_u(cat)
+    attach_plateau(cat)
     return cat
 
 
@@ -847,6 +863,22 @@ def attach_learned_r8_u(cat: Catalog) -> None:
         t["name"]: dict(t, ids=np.array(t["ids"], dtype=np.int64))
         for t in d.get("u_templates", [])
     }
+
+
+def attach_plateau(cat: Catalog) -> None:
+    """Expose PLATEAU_TILES on the catalog (load only; topography fills level cells with these later).
+    plateau_l2 maps each L1 id to a pixel-exact copy already in the L2 tileset; never appends tiles."""
+    cat.plateau_l1 = dict(PLATEAU_TILES)
+    l1_ts = cat.ase.tilesets[0].tiles
+    l2_ts = cat.ase.tilesets[1].tiles
+    out: Dict[int, Optional[int]] = {}
+    for i in PLATEAU_TILES:
+        hit = None
+        if i < l1_ts.shape[0]:
+            eq = np.nonzero((l2_ts == l1_ts[i]).reshape(l2_ts.shape[0], -1).all(1))[0]
+            hit = int(eq[0]) if len(eq) else None
+        out[i] = hit
+    cat.plateau_l2 = out
 
 
 def apply_bump_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
