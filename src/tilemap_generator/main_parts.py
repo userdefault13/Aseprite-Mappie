@@ -271,6 +271,7 @@ class Catalog:
     bottom_row: Optional[dict] = None  # round-7 grass-free south-row rule
     bump_templates: List[dict] = field(default_factory=list)  # round-7d bump-out templates (L1+L2, stored ids)
     fixed_seeds: Dict[int, dict] = field(default_factory=dict)  # round-7d hand-fixed seeds replayed verbatim
+    u_templates: Dict[str, dict] = field(default_factory=dict)  # round-8m/8p approved L2 U-mountain templates (stored ids); load only, never auto-placed
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -356,6 +357,7 @@ def build_catalog(root=None) -> Catalog:
     attach_l1_copies(cat)
     attach_learned_r7(cat)
     attach_learned_r7d(cat)
+    attach_learned_r8_u(cat)
     return cat
 
 
@@ -826,6 +828,25 @@ def attach_learned_r7d(cat: Catalog) -> None:
             fixed_l2=f2, fixed_l1=f1))
     cat.fixed_seeds = {int(k): dict(l1=[(y, x, m(v)) for y, x, v in e["l1"]], l2=[(y, x, m(v)) for y, x, v in e["l2"]])
                        for k, e in d.get("fixed_seeds", {}).items()}
+
+
+# Round 8p: 9 approved U templates (W/N/S/E, both variations each; superset of the 8m and 8o files).
+LEARNED_R8_U_NAME = "main_learned_r8_u_east.json"
+
+
+def attach_learned_r8_u(cat: Catalog) -> None:
+    """Load Julius's approved level-2 U-mountain maps (2026-12-04) as stored-id templates in cat.u_templates.
+    Load only: nothing in generate() places them.  Horizontal mirror is valid; no rotation, no vertical mirror."""
+    path = Path(__file__).with_name(LEARNED_R8_U_NAME)
+    if not path.exists():
+        return
+    d = json.loads(path.read_text())
+    if d.get("auto_placement", False):
+        raise ValueError(f"{LEARNED_R8_U_NAME}: auto_placement must stay false (U templates are load-only)")
+    cat.u_templates = {
+        t["name"]: dict(t, ids=np.array(t["ids"], dtype=np.int64))
+        for t in d.get("u_templates", [])
+    }
 
 
 def apply_bump_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
