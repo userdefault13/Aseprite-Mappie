@@ -287,6 +287,7 @@ class Catalog:
     u_templates: Dict[str, dict] = field(default_factory=dict)  # round-8m/8p approved L2 U-mountain templates (stored ids); load only, never auto-placed
     plateau_l1: Dict[int, str] = field(default_factory=dict)  # round-9b PLATEAU_TILES (L1 ids -> role), all levels
     plateau_l2: Dict[int, Optional[int]] = field(default_factory=dict)  # L1 plateau id -> pixel-exact L2 tileset id (None if absent; nothing appended)
+    diag_l2_to_l1: Optional[dict] = None  # round-9c L2->L1 diagonal elevation-change tiles (ids 272-291); load only, never auto-placed
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -374,6 +375,7 @@ def build_catalog(root=None) -> Catalog:
     attach_learned_r7d(cat)
     attach_learned_r8_u(cat)
     attach_plateau(cat)
+    attach_diag_l2_to_l1(cat)
     return cat
 
 
@@ -879,6 +881,39 @@ def attach_plateau(cat: Catalog) -> None:
             hit = int(eq[0]) if len(eq) else None
         out[i] = hit
     cat.plateau_l2 = out
+
+
+DIAG_L2_TO_L1_NAME = "diag_l2_to_l1.json"
+DIAG_L2_TO_L1_STRIP = "diag_l2_to_l1_tiles.png"
+
+
+def attach_diag_l2_to_l1(cat: Catalog) -> None:
+    """Load the 20-tile L2-to-L1 diagonal elevation-change set (Julius t183u).
+
+    Ids 272-291 are defined relative to seed7002 tileset 1 (272 tiles + these appended).
+    Load only: nothing is appended to the live L2 tileset and generate() does not place them.
+    Use only where L2 meets L1 along a diagonal. auto_placement stays false.
+    """
+    path = Path(__file__).with_name(DIAG_L2_TO_L1_NAME)
+    if not path.exists():
+        cat.diag_l2_to_l1 = None
+        return
+    d = json.loads(path.read_text())
+    if d.get("auto_placement", False):
+        raise ValueError(f"{DIAG_L2_TO_L1_NAME}: auto_placement must stay false (diag L2->L1 is load-only)")
+    strip = Path(__file__).with_name(d.get("strip", DIAG_L2_TO_L1_STRIP))
+    tiles = None
+    if strip.exists():
+        from PIL import Image
+        im = np.array(Image.open(strip).convert("RGBA"))
+        assert im.shape == (8, 160, 4), im.shape
+        tiles = {272 + i: im[:, i * 8:(i + 1) * 8].copy() for i in range(20)}
+    cat.diag_l2_to_l1 = dict(
+        d,
+        tiles_rgba=tiles,
+        auto_placement=False,
+        pairs=set(tuple(p) for p in d.get("pairs", [])),
+    )
 
 
 def apply_bump_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,

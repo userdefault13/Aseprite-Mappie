@@ -1,0 +1,840 @@
+{
+  "note": "L2-to-L1 elevation-change set for diagonal tiles only (Julius t183u, 2026-12-04). New art: 20 tiles, ids 272-291 appended after seed7002 'tileset 1' (272 tiles). 282-291 are exact horizontal flips of 272-281. Use only where L2 meets L1 along a diagonal. auto_placement is false. Allowed adjacency pairs are those present in the touching 8x6 U layout of cliff_u_tiles_r9b.aseprite (empty cells kept as 0). Horizontal mirror of that layout adds no new pairs because both sides are already present. No rotation; no vertical mirror. Load only: generate() does not append these tiles or place them.",
+  "auto_placement": false,
+  "canonical_tileset": {
+    "seed": "seed7002",
+    "name": "tileset 1",
+    "base_tiles": 272,
+    "appended_ids": [
+      272,
+      273,
+      274,
+      275,
+      276,
+      277,
+      278,
+      279,
+      280,
+      281,
+      282,
+      283,
+      284,
+      285,
+      286,
+      287,
+      288,
+      289,
+      290,
+      291
+    ]
+  },
+  "source_file": "cliff_u_tiles_r9b.aseprite",
+  "source_md5": "fe61ff4b52bbef6249ef6e9c361cecd5",
+  "strip": "diag_l2_to_l1_tiles.png",
+  "strip_md5": "01c244157b5ddb83048bac1a16d8e518",
+  "layout": [
+    [
+      272,
+      0,
+      0,
+      0,
+      0,
+      282
+    ],
+    [
+      273,
+      0,
+      0,
+      0,
+      0,
+      283
+    ],
+    [
+      274,
+      275,
+      0,
+      0,
+      285,
+      284
+    ],
+    [
+      276,
+      277,
+      0,
+      0,
+      287,
+      286
+    ],
+    [
+      0,
+      278,
+      0,
+      0,
+      288,
+      0
+    ],
+    [
+      0,
+      279,
+      0,
+      0,
+      289,
+      0
+    ],
+    [
+      0,
+      0,
+      280,
+      290,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      281,
+      291,
+      0,
+      0
+    ]
+  ],
+  "tiles": [
+    {
+      "id": 272,
+      "side": "L",
+      "column": "outer",
+      "role": "outer_top",
+      "hflip": 282,
+      "pos": [
+        0,
+        0
+      ],
+      "strip_index": 0
+    },
+    {
+      "id": 273,
+      "side": "L",
+      "column": "outer",
+      "role": "outer_column",
+      "hflip": 283,
+      "pos": [
+        1,
+        0
+      ],
+      "strip_index": 1
+    },
+    {
+      "id": 274,
+      "side": "L",
+      "column": "outer",
+      "role": "outer_wide",
+      "hflip": 284,
+      "pos": [
+        2,
+        0
+      ],
+      "strip_index": 2
+    },
+    {
+      "id": 275,
+      "side": "L",
+      "column": "inner",
+      "role": "inner_diagonal",
+      "hflip": 285,
+      "pos": [
+        2,
+        1
+      ],
+      "strip_index": 3
+    },
+    {
+      "id": 276,
+      "side": "L",
+      "column": "outer",
+      "role": "outer_wide",
+      "hflip": 286,
+      "pos": [
+        3,
+        0
+      ],
+      "strip_index": 4
+    },
+    {
+      "id": 277,
+      "side": "L",
+      "column": "inner",
+      "role": "inner_diagonal",
+      "hflip": 287,
+      "pos": [
+        3,
+        1
+      ],
+      "strip_index": 5
+    },
+    {
+      "id": 278,
+      "side": "L",
+      "column": "inner",
+      "role": "diagonal_step",
+      "hflip": 288,
+      "pos": [
+        4,
+        1
+      ],
+      "strip_index": 6
+    },
+    {
+      "id": 279,
+      "side": "L",
+      "column": "inner",
+      "role": "diagonal_step",
+      "hflip": 289,
+      "pos": [
+        5,
+        1
+      ],
+      "strip_index": 7
+    },
+    {
+      "id": 280,
+      "side": "L",
+      "column": "inner",
+      "role": "bottom_pair_upper",
+      "hflip": 290,
+      "pos": [
+        6,
+        2
+      ],
+      "strip_index": 8
+    },
+    {
+      "id": 281,
+      "side": "L",
+      "column": "inner",
+      "role": "bottom_pair_lower",
+      "hflip": 291,
+      "pos": [
+        7,
+        2
+      ],
+      "strip_index": 9
+    },
+    {
+      "id": 282,
+      "side": "R",
+      "column": "outer",
+      "role": "outer_top",
+      "hflip": 272,
+      "pos": [
+        0,
+        5
+      ],
+      "strip_index": 10
+    },
+    {
+      "id": 283,
+      "side": "R",
+      "column": "outer",
+      "role": "outer_column",
+      "hflip": 273,
+      "pos": [
+        1,
+        5
+      ],
+      "strip_index": 11
+    },
+    {
+      "id": 284,
+      "side": "R",
+      "column": "outer",
+      "role": "outer_wide",
+      "hflip": 274,
+      "pos": [
+        2,
+        5
+      ],
+      "strip_index": 12
+    },
+    {
+      "id": 285,
+      "side": "R",
+      "column": "inner",
+      "role": "inner_diagonal",
+      "hflip": 275,
+      "pos": [
+        2,
+        4
+      ],
+      "strip_index": 13
+    },
+    {
+      "id": 286,
+      "side": "R",
+      "column": "outer",
+      "role": "outer_wide",
+      "hflip": 276,
+      "pos": [
+        3,
+        5
+      ],
+      "strip_index": 14
+    },
+    {
+      "id": 287,
+      "side": "R",
+      "column": "inner",
+      "role": "inner_diagonal",
+      "hflip": 277,
+      "pos": [
+        3,
+        4
+      ],
+      "strip_index": 15
+    },
+    {
+      "id": 288,
+      "side": "R",
+      "column": "inner",
+      "role": "diagonal_step",
+      "hflip": 278,
+      "pos": [
+        4,
+        4
+      ],
+      "strip_index": 16
+    },
+    {
+      "id": 289,
+      "side": "R",
+      "column": "inner",
+      "role": "diagonal_step",
+      "hflip": 279,
+      "pos": [
+        5,
+        4
+      ],
+      "strip_index": 17
+    },
+    {
+      "id": 290,
+      "side": "R",
+      "column": "inner",
+      "role": "bottom_pair_upper",
+      "hflip": 280,
+      "pos": [
+        6,
+        3
+      ],
+      "strip_index": 18
+    },
+    {
+      "id": 291,
+      "side": "R",
+      "column": "inner",
+      "role": "bottom_pair_lower",
+      "hflip": 281,
+      "pos": [
+        7,
+        3
+      ],
+      "strip_index": 19
+    }
+  ],
+  "hflip": {
+    "272": 282,
+    "273": 283,
+    "274": 284,
+    "275": 285,
+    "276": 286,
+    "277": 287,
+    "278": 288,
+    "279": 289,
+    "280": 290,
+    "281": 291,
+    "282": 272,
+    "283": 273,
+    "284": 274,
+    "285": 275,
+    "286": 276,
+    "287": 277,
+    "288": 278,
+    "289": 279,
+    "290": 280,
+    "291": 281
+  },
+  "pairs": [
+    [
+      "A",
+      0,
+      273
+    ],
+    [
+      "A",
+      0,
+      274
+    ],
+    [
+      "A",
+      0,
+      275
+    ],
+    [
+      "A",
+      0,
+      277
+    ],
+    [
+      "A",
+      0,
+      278
+    ],
+    [
+      "A",
+      0,
+      279
+    ],
+    [
+      "A",
+      0,
+      280
+    ],
+    [
+      "A",
+      0,
+      289
+    ],
+    [
+      "A",
+      0,
+      291
+    ],
+    [
+      "A",
+      275,
+      276
+    ],
+    [
+      "A",
+      277,
+      0
+    ],
+    [
+      "A",
+      278,
+      0
+    ],
+    [
+      "A",
+      279,
+      0
+    ],
+    [
+      "A",
+      280,
+      0
+    ],
+    [
+      "A",
+      282,
+      0
+    ],
+    [
+      "A",
+      283,
+      285
+    ],
+    [
+      "A",
+      284,
+      287
+    ],
+    [
+      "A",
+      285,
+      0
+    ],
+    [
+      "A",
+      286,
+      288
+    ],
+    [
+      "A",
+      287,
+      0
+    ],
+    [
+      "A",
+      288,
+      0
+    ],
+    [
+      "A",
+      289,
+      290
+    ],
+    [
+      "A",
+      290,
+      281
+    ],
+    [
+      "D",
+      0,
+      279
+    ],
+    [
+      "D",
+      0,
+      281
+    ],
+    [
+      "D",
+      0,
+      283
+    ],
+    [
+      "D",
+      0,
+      284
+    ],
+    [
+      "D",
+      0,
+      285
+    ],
+    [
+      "D",
+      0,
+      287
+    ],
+    [
+      "D",
+      0,
+      288
+    ],
+    [
+      "D",
+      0,
+      289
+    ],
+    [
+      "D",
+      0,
+      290
+    ],
+    [
+      "D",
+      272,
+      0
+    ],
+    [
+      "D",
+      273,
+      275
+    ],
+    [
+      "D",
+      274,
+      277
+    ],
+    [
+      "D",
+      275,
+      0
+    ],
+    [
+      "D",
+      276,
+      278
+    ],
+    [
+      "D",
+      277,
+      0
+    ],
+    [
+      "D",
+      278,
+      0
+    ],
+    [
+      "D",
+      279,
+      280
+    ],
+    [
+      "D",
+      280,
+      291
+    ],
+    [
+      "D",
+      285,
+      286
+    ],
+    [
+      "D",
+      287,
+      0
+    ],
+    [
+      "D",
+      288,
+      0
+    ],
+    [
+      "D",
+      289,
+      0
+    ],
+    [
+      "D",
+      290,
+      0
+    ],
+    [
+      "H",
+      0,
+      278
+    ],
+    [
+      "H",
+      0,
+      279
+    ],
+    [
+      "H",
+      0,
+      280
+    ],
+    [
+      "H",
+      0,
+      281
+    ],
+    [
+      "H",
+      0,
+      282
+    ],
+    [
+      "H",
+      0,
+      283
+    ],
+    [
+      "H",
+      0,
+      285
+    ],
+    [
+      "H",
+      0,
+      287
+    ],
+    [
+      "H",
+      0,
+      288
+    ],
+    [
+      "H",
+      0,
+      289
+    ],
+    [
+      "H",
+      272,
+      0
+    ],
+    [
+      "H",
+      273,
+      0
+    ],
+    [
+      "H",
+      274,
+      275
+    ],
+    [
+      "H",
+      275,
+      0
+    ],
+    [
+      "H",
+      276,
+      277
+    ],
+    [
+      "H",
+      277,
+      0
+    ],
+    [
+      "H",
+      278,
+      0
+    ],
+    [
+      "H",
+      279,
+      0
+    ],
+    [
+      "H",
+      280,
+      290
+    ],
+    [
+      "H",
+      281,
+      291
+    ],
+    [
+      "H",
+      285,
+      284
+    ],
+    [
+      "H",
+      287,
+      286
+    ],
+    [
+      "H",
+      288,
+      0
+    ],
+    [
+      "H",
+      289,
+      0
+    ],
+    [
+      "H",
+      290,
+      0
+    ],
+    [
+      "H",
+      291,
+      0
+    ],
+    [
+      "V",
+      0,
+      275
+    ],
+    [
+      "V",
+      0,
+      280
+    ],
+    [
+      "V",
+      0,
+      285
+    ],
+    [
+      "V",
+      0,
+      290
+    ],
+    [
+      "V",
+      272,
+      273
+    ],
+    [
+      "V",
+      273,
+      274
+    ],
+    [
+      "V",
+      274,
+      276
+    ],
+    [
+      "V",
+      275,
+      277
+    ],
+    [
+      "V",
+      276,
+      0
+    ],
+    [
+      "V",
+      277,
+      278
+    ],
+    [
+      "V",
+      278,
+      279
+    ],
+    [
+      "V",
+      279,
+      0
+    ],
+    [
+      "V",
+      280,
+      281
+    ],
+    [
+      "V",
+      282,
+      283
+    ],
+    [
+      "V",
+      283,
+      284
+    ],
+    [
+      "V",
+      284,
+      286
+    ],
+    [
+      "V",
+      285,
+      287
+    ],
+    [
+      "V",
+      286,
+      0
+    ],
+    [
+      "V",
+      287,
+      288
+    ],
+    [
+      "V",
+      288,
+      289
+    ],
+    [
+      "V",
+      289,
+      0
+    ],
+    [
+      "V",
+      290,
+      291
+    ]
+  ],
+  "pair_count": 94,
+  "pair_count_nonzero": 32,
+  "pair_count_vs_empty": 62
+}
