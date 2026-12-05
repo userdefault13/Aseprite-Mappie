@@ -276,6 +276,8 @@ class Catalog:
     inner_se: Optional[np.ndarray] = None  # 45° SE-facing inner (old #18)
     inner_sw: Optional[np.ndarray] = None  # 45° SW-facing inner (old #15)
     l1_patches: List[dict] = field(default_factory=list)  # learned rewrite rules (round-4 fixes)
+    l1_patches_r10: List[dict] = field(default_factory=list)  # round-10 fix: replayed in a second pass, after l1_patches
+    learned_pairs_r10: dict = field(default_factory=dict)  # round-10 learned L1 adjacency pairs (load only)
     oct: Optional[dict] = None  # learned chamfered-cap grammar, ids already mapped to this tileset
     learned_l2: Dict[int, int] = field(default_factory=dict)  # canonical new-tile id -> tileset id
     l2_patches: List[dict] = field(default_factory=list)  # round-6 feathering patches (L2, stored ids)
@@ -380,6 +382,7 @@ def build_catalog(root=None) -> Catalog:
     attach_plateau(cat)
     attach_diag_l2_to_l1(cat)
     attach_learned_r9(cat)
+    attach_learned_r10_fix(cat)
     return cat
 
 
@@ -952,6 +955,31 @@ def attach_learned_r9(cat: Catalog) -> None:
         if cat.diag_l2_to_l1 is not None:
             cat.diag_l2_to_l1 = dict(cat.diag_l2_to_l1, superseded=True,
                                      superseded_by=DIAG_L2_TO_L1_SUPERSEDED)
+
+LEARNED_R10_FIX = "main_learned_r10_fix.json"
+
+
+def attach_learned_r10_fix(cat: Catalog) -> None:
+    """Round 10: Julius's hand fix of the r10 700x700 range map (south bay with a straight back wall).
+
+    Load only (auto_placement must be false). The patch context is the state *after* the round-4
+    patches, so it is replayed in its own pass (apply_l1_patches on cat.l1_patches_r10)."""
+    path = Path(__file__).with_name(LEARNED_R10_FIX)
+    if not path.exists():
+        return
+    d = json.loads(path.read_text())
+    if d.get("auto_placement"):
+        raise ValueError("main_learned_r10_fix.json: auto_placement must be false (load only)")
+    patches = []
+    for q in d.get("l1_patches", []):
+        fx = np.array(q["fixed"], dtype=np.int64)
+        patches.append(dict(id=q["id"], ctx=np.array(q["ctx"], dtype=np.int64),
+                            fixed=fx, chg=fx >= 0, n=int((fx >= 0).sum())))
+    patches.sort(key=lambda q: (-q["n"], q["id"]))
+    cat.l1_patches_r10 = patches
+    lp = d.get("learned_pairs", {})
+    cat.learned_pairs_r10 = dict(l1={tuple(p) for p in lp.get("pairs", [])})
+
 
 
 def apply_bump_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
@@ -2520,6 +2548,7 @@ def generate(cat: Catalog, seed: int, size: Tuple[int, int] = DEFAULT_SIZE, mode
     # round-4 hand fixes (concave junctions / V-notches / inner corners), replayed on L1
     l1_pre = l1.copy() if model is not None else None
     n_l1_patches = apply_l1_patches(l1, cat.l1_patches, cat.walkable_l1)
+    n_l1_patches += apply_l1_patches(l1, cat.l1_patches_r10, cat.walkable_l1)
     n_l1_model = 0
     if model is not None:
         # optional learned next-tile pass (GDC-8). Rules stay hard: exact patch replays win,

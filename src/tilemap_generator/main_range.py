@@ -133,6 +133,7 @@ def fill_range(cat, topo: dict, seed: int) -> dict:
     mp._apply_l1_unotch(l1, mask, ox, oy, cat, missing)
     mp._paint_walkable(l1, cat.walkable_l1, only={15, 16, 101})
     n_l1_patches = mp.apply_l1_patches(l1, cat.l1_patches, cat.walkable_l1)
+    n_l1_patches += mp.apply_l1_patches(l1, cat.l1_patches_r10, cat.walkable_l1)  # round-10 fix (own pass)
     mp._paint_walkable(l2, cat.walkable_l2, only=set(cat.walkable_l2))
     floor = mp.connect_floor_diagonals(l1, l2, octs, cat, rects)
     touched = np.zeros(l2.shape, bool)
