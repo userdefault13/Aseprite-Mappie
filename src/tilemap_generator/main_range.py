@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import main_connectors as mcon
 from . import main_parts as mp
 from . import main_topo as mt
 
@@ -134,6 +135,10 @@ def fill_range(cat, topo: dict, seed: int) -> dict:
     mp._paint_walkable(l1, cat.walkable_l1, only={15, 16, 101})
     n_l1_patches = mp.apply_l1_patches(l1, cat.l1_patches, cat.walkable_l1)
     n_l1_patches += mp.apply_l1_patches(l1, cat.l1_patches_r10, cat.walkable_l1)  # round-10 fix (own pass)
+    connectors = mcon.apply_south_bays(l1, topo["ridges"])  # round-10c: straight south face at every ridge bay
+    n_l1_patches += len(connectors["done"])
+    gaps.extend(connectors["gaps"])
+    gaps.extend(mcon.north_gaps(topo["ridges"]))
     mp._paint_walkable(l2, cat.walkable_l2, only=set(cat.walkable_l2))
     floor = mp.connect_floor_diagonals(l1, l2, octs, cat, rects)
     touched = np.zeros(l2.shape, bool)
@@ -177,7 +182,7 @@ def fill_range(cat, topo: dict, seed: int) -> dict:
     lev[l1 != 0] = 1
     lev[l2 != 0] = 2
     return dict(seed=int(seed), l1=l1, l2=l2, ground=np.full((H, W), GROUND_ID, np.int64), levels=lev,
-                octs=octs, rects=rects, u_placed=u_placed, caps=caps_all, combos=combos,
+                octs=octs, rects=rects, connectors=connectors, u_placed=u_placed, caps=caps_all, combos=combos,
                 floor=floor, l1_patches=int(n_l1_patches), missing=dict(missing), gaps=gaps,
                 l1_occ_before=int(l1_occ.sum()))
 
