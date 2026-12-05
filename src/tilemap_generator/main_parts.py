@@ -288,6 +288,9 @@ class Catalog:
     plateau_l1: Dict[int, str] = field(default_factory=dict)  # round-9b PLATEAU_TILES (L1 ids -> role), all levels
     plateau_l2: Dict[int, Optional[int]] = field(default_factory=dict)  # L1 plateau id -> pixel-exact L2 tileset id (None if absent; nothing appended)
     diag_l2_to_l1: Optional[dict] = None  # round-9c L2->L1 diagonal elevation-change tiles (ids 272-291); load only, never auto-placed
+    diag_l2_to_l1_superseded: Optional[dict] = None  # 272-291 are tileset 0 ids 110-129; ca4e525 files kept
+    diag_elev_templates: Dict[str, dict] = field(default_factory=dict)  # round-9d combo A (diag elevation change)
+    south_templates: Dict[str, dict] = field(default_factory=dict)  # round-9d combo B (south tiles)
 
     def parts(self, level: str) -> List[Part]:
         return self.l1 if level == "l1" else self.l2
@@ -376,6 +379,7 @@ def build_catalog(root=None) -> Catalog:
     attach_learned_r8_u(cat)
     attach_plateau(cat)
     attach_diag_l2_to_l1(cat)
+    attach_learned_r9(cat)
     return cat
 
 
@@ -914,6 +918,40 @@ def attach_diag_l2_to_l1(cat: Catalog) -> None:
         auto_placement=False,
         pairs=set(tuple(p) for p in d.get("pairs", [])),
     )
+
+
+LEARNED_R9_DIAG_ELEV = "main_learned_r9_diag_elev.json"
+LEARNED_R9_SOUTH = "main_learned_r9_south.json"
+DIAG_L2_TO_L1_SUPERSEDED = "diag_l2_to_l1_superseded.json"
+
+
+def _load_template_file(name: str) -> dict:
+    path = Path(__file__).with_name(name)
+    if not path.exists():
+        return {}
+    d = json.loads(path.read_text())
+    if d.get("auto_placement", False):
+        raise ValueError(f"{name}: auto_placement must stay false (load-only)")
+    out = {}
+    for t in d.get("templates", []):
+        out[t["name"]] = dict(t, ids=np.array(t["ids"], dtype=np.int64), auto_placement=False)
+    return out
+
+
+def attach_learned_r9(cat: Catalog) -> None:
+    """Load combo A (diag L2-to-L1 elevation change) and combo B (south tiles). Load only.
+
+    Also mark Catalog.diag_l2_to_l1 as superseded: the 20 tiles stored as 272-291 are
+    tileset 0 ids 110-129. The ca4e525 json/png are not rewritten.
+    """
+    cat.diag_elev_templates = _load_template_file(LEARNED_R9_DIAG_ELEV)
+    cat.south_templates = _load_template_file(LEARNED_R9_SOUTH)
+    path = Path(__file__).with_name(DIAG_L2_TO_L1_SUPERSEDED)
+    if path.exists():
+        cat.diag_l2_to_l1_superseded = json.loads(path.read_text())
+        if cat.diag_l2_to_l1 is not None:
+            cat.diag_l2_to_l1 = dict(cat.diag_l2_to_l1, superseded=True,
+                                     superseded_by=DIAG_L2_TO_L1_SUPERSEDED)
 
 
 def apply_bump_templates(l1: np.ndarray, l2: np.ndarray, cat: Catalog,
