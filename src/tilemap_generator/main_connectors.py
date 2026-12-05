@@ -46,6 +46,64 @@ def _pairs(g: np.ndarray) -> set:
     return s
 
 
+def _unseen_at_changes(old: np.ndarray, new: np.ndarray, legal: dict) -> list:
+    """Pairs of `new` that involve a changed cell and are not in the legal pair set."""
+    ch = np.pad(old != new, 1)
+    g = np.pad(np.asarray(new, np.int64), 1)
+    H, W = g.shape
+    bad = set()
+    for k, (dy, dx) in _DIRS.items():
+        xs0, xs1 = max(0, -dx), W - max(0, dx)
+        a, b = g[0:H - dy, xs0:xs1], g[dy:H, xs0 + dx:xs1 + dx]
+        m = ((a != 0) | (b != 0)) & (ch[0:H - dy, xs0:xs1] | ch[dy:H, xs0 + dx:xs1 + dx])
+        for v in np.unique(a[m] * 100000 + b[m]):
+            pr = (int(v // 100000), int(v % 100000))
+            if pr not in legal[k]:
+                bad.add((k,) + pr)
+    return sorted(bad)
+
+
+def _repaint_walkable(new: np.ndarray, free: list, fixed_changed: np.ndarray, legal: dict, walk: tuple, limit: int = 20000):
+    """Choose 15/16/101 for the free walkable cells (original value tried first) so that every pair that
+    touches a free cell is in the legal set. Returns the repainted window or None."""
+    g = np.pad(np.asarray(new, np.int64), 1)
+    H, W = g.shape
+    order = sorted((y + 1, x + 1) for y, x in free)
+    pending = set(order)
+    nodes = [0]
+
+    def ok(y, x, v):
+        for k, (dy, dx) in _DIRS.items():
+            for sgn in (1, -1):
+                y2, x2 = y + sgn * dy, x + sgn * dx
+                if not (0 <= y2 < H and 0 <= x2 < W) or (y2, x2) in pending:
+                    continue
+                a, b = (v, int(g[y2, x2])) if sgn == 1 else (int(g[y2, x2]), v)
+                if (a or b) and (a, b) not in legal[k]:
+                    return False
+        return True
+
+    def dfs(i):
+        if i == len(order):
+            return True
+        nodes[0] += 1
+        if nodes[0] > limit:
+            return False
+        y, x = order[i]
+        pending.discard((y, x))
+        orig = int(g[y, x])
+        for v in [orig] + [q for q in walk if q != orig]:
+            if ok(y, x, v):
+                g[y, x] = v
+                if dfs(i + 1):
+                    return True
+        g[y, x] = orig
+        pending.add((y, x))
+        return False
+
+    return g[1:-1, 1:-1].copy() if dfs(0) else None
+
+
 def face_path(cfg: dict, width: int):
     """Cheapest column-name path start..end of the given width; the pure A B C D cycle costs 0."""
     s = cfg["south"]
@@ -91,7 +149,7 @@ def apply_south_bays(l1: np.ndarray, ridges: list, cfg: dict | None = None) -> d
         info["box"] = [y0, x0, y1, x1]
         wf = x1 - x0 - 2
         top = y1 - s["face_top"]
-        if wf < 2 or y1 - y0 < 12 or top < 2:
+        if wf < 2 or y1 - y0 < 12 or top < 4 or x0 < 4 or x1 + 5 > l1.shape[1]:
             gaps.append(dict(kind="r10c_south_bay_skipped", reason="bay too small", **info))
             continue
         lc = [_norm(v, walk) for v in l1[top:top + 6, x0]]
@@ -105,7 +163,7 @@ def apply_south_bays(l1: np.ndarray, ridges: list, cfg: dict | None = None) -> d
         if path is None:
             gaps.append(dict(kind="r10c_south_bay_skipped", reason="no legal column path for face width %d" % wf, **info))
             continue
-        wy0, wy1, wx0, wx1 = top - 2, y1 + 1, x0 - 1, x1 + 1
+        wy0, wy1, wx0, wx1 = top - 4, y1 + 1, x0 - 4, x1 + 5
         old = l1[wy0:wy1, wx0:wx1].copy()
         new = old.copy()
         for i, nm in enumerate(path):
@@ -113,11 +171,13 @@ def apply_south_bays(l1: np.ndarray, ridges: list, cfg: dict | None = None) -> d
             for k, v in enumerate(cols[nm]):
                 new[top + k - wy0, cx] = v
             new[top + s["face_rows"] - wy0:y1 - wy0, cx] = 0
-        # the plateau cell right of the face (top row of the right joint column) is a walkable
-        # tile (15/16/101, interchangeable); the taught face edge only pairs with 15
-        if int(new[top - wy0, x1 - 1 - wx0]) in walk:
-            new[top - wy0, x1 - 1 - wx0] = 15
-        bad = sorted(_pairs(new) - _pairs(old) - {(k, a, b) for k in legal for (a, b) in legal[k]})
+        # the plateau lattice (15/16/101) is global; near the joints re-pick those cells from legal pairs only
+        free = [(yy, xx) for yy in range(top - 3 - wy0, top + 1 - wy0) for xx in range(new.shape[1])
+                if int(new[yy, xx]) in walk and (xx >= x1 - 3 - wx0 or xx <= x0 + 2 - wx0)]
+        fixed = _repaint_walkable(new, free, new != old, legal, tuple(s["walkable"]))
+        if fixed is not None:
+            new = fixed
+        bad = _unseen_at_changes(old, new, legal) if fixed is not None else [("-", 0, 0)]
         if bad:
             gaps.append(dict(kind="r10c_south_bay_skipped", reason="patched window has unseen pairs", unseen=[list(b) for b in bad[:6]], **info))
             continue

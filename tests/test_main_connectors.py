@@ -113,3 +113,7 @@ def test_range_seed_1003_only_ridge_windows_change(monkeypatch):
     assert diff.any() and not (diff & ~allow).any()
     assert [d["box"] for d in after["connectors"]["done"]] == [[303, 265, 319, 287], [313, 415, 329, 435], [395, 557, 411, 571]]
     assert any(g["kind"] == "r10c_north_bay_unresolved" for g in after["gaps"])
+    for d in after["connectors"]["done"]:  # every pair touching a changed cell (face or re-picked plateau cell) is legal
+        y0, x0, y1, x1 = d["box"]
+        sl = (slice(y1 - 12, y1 + 1), slice(x0 - 4, x1 + 5))
+        assert not mc._unseen_at_changes(before["l1"][sl], after["l1"][sl], CFG["legal"])
