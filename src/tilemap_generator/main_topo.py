@@ -318,3 +318,120 @@ def main(argv=None):
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------------------------------------------------------------------
+# Round 10: range mode (additive; the seed 901-903 CLI path above is unchanged)
+# ---------------------------------------------------------------------------
+
+def generate_range_topo(seed: int, size=(700, 700), pitch: int = 2, margin: int = 3,
+                        n_mountains=None, min_run: int = 5, ridge_w: int = 8,
+                        u_prob: float = 0.55):
+    """A single mid-size mountain range along a meandering west-east spine.
+
+    Works on the coarse grid the L1 stamp uses (pitch 2 tiles, runs >= min_run coarse = 10 tiles).
+    Returns a coarse occupancy mask plus mountain / ridge / U-slot / L-peninsula records in
+    coarse units and tile units (tile = margin + pitch * coarse).
+    """
+    W, H = size
+    Wc, Hc = (W - 2 * margin) // pitch, (H - 2 * margin) // pitch
+    rng = random.Random(int(seed) * 7919 + 10)
+    n = n_mountains or rng.randint(5, 8)
+    x_lo, x_hi = int(Wc * 0.08), int(Wc * 0.92)
+    span = x_hi - x_lo
+    slot = span / n
+    amp = Hc * 0.10
+    ph = rng.random() * 6.283
+    cy0 = Hc / 2
+
+    def spine(x):
+        import math
+        return cy0 + amp * math.sin(ph + 2.4 * 3.14159 * (x - x_lo) / span)
+
+    mask = np.zeros((Hc, Wc), bool)
+    owner = np.full((Hc, Wc), -1, int)
+    mts, slots, ridges = [], [], []
+    for i in range(n):
+        cx = x_lo + slot * (i + 0.5) + rng.uniform(-0.12, 0.12) * slot
+        w = int(min(slot * 0.8, rng.uniform(34, 50)))
+        h = int(rng.uniform(34, 50))
+        x0 = int(cx - w / 2)
+        y0 = int(spine(cx) - h / 2 + rng.uniform(-4, 4))
+        y0 = max(4, min(Hc - h - 4, y0))
+        body = (y0, x0, y0 + h, x0 + w)
+        m = np.zeros_like(mask)
+        m[y0:y0 + h, x0:x0 + w] = True
+        rec = dict(idx=i, body_c=list(body), slots=[])
+        # L peninsula: arm >= min_run wide off a corner, N or S side (E/W side faces the ridges)
+        if rng.random() < 0.7:
+            corner = rng.choice(["NE", "NW", "SE", "SW"])
+            aw, al = rng.randint(min_run + 1, min_run + 4), rng.randint(6, 12)
+            ax = x0 if corner[1] == "W" else x0 + w - aw
+            ay = y0 - al if corner[0] == "N" else y0 + h
+            if 2 <= ay and ay + al <= Hc - 2:
+                m[ay:ay + al, ax:ax + aw] = True
+                s = dict(kind="L", name="L_peninsula_%s_NS" % corner, side=corner, box_c=[ay, ax, ay + al, ax + aw])
+                rec["slots"].append(s)
+        # U slot: realised as one of Julius's U-slot L2 blocks on this mountain's plateau
+        # (the L1 stamper has no taught U-notch rim, so the L1 outline is not carved)
+        if rng.random() < u_prob:
+            side = rng.choice(["N", "S", "W"])
+            rec["slots"].append(dict(kind="U", side=side,
+                                     names=[n for (sd, v), n in U_NAMES.items() if sd == side]))
+        if (owner[m] >= 0).any():
+            continue
+        mask |= m
+        owner[m] = i
+        mts.append(rec)
+    # ridges: ridge_w-wide L1 causeways joining neighbours west->east (horizontal, then a vertical jog)
+    for a, b in zip(mts, mts[1:]):
+        ay0, ax0, ay1, ax1 = a["body_c"]
+        by0, bx0, by1, bx1 = b["body_c"]
+        lo, hi = max(ay0, by0) + 2, min(ay1, by1) - ridge_w - 2
+        if hi >= lo:
+            ry = rng.randint(lo, hi)
+            box = (ry, ax1, ry + ridge_w, bx0)
+            boxes = [box]
+        else:  # bodies don't share rows: run east from a, then jog to b
+            ry = rng.randint(ay0 + 2, ay1 - ridge_w - 2)
+            mx = (ax1 + bx0) // 2
+            if bx0 - ax1 < 2 * ridge_w + 4:
+                mx = ax1  # narrow gap: the jog fills the whole gap (no slit)
+            jy0, jy1 = (ry, by0 + ridge_w + 2) if by0 > ry else (by1 - ridge_w - 2, ry + ridge_w)
+            jw = max(ridge_w, bx0 - mx) if mx == ax1 else ridge_w
+            boxes = [(ry, ax1, ry + ridge_w, mx + jw), (min(jy0, jy1), mx, max(jy0, jy1), mx + jw),
+                     (by0 + 2 if by0 > ry else by1 - ridge_w - 2, mx, (by0 + 2 if by0 > ry else by1 - ridge_w - 2) + ridge_w, bx0)]
+        for (y0_, x0_, y1_, x1_) in boxes:
+            mask[y0_:y1_, x0_:x1_] = True
+        ridges.append(dict(a=a["idx"], b=b["idx"], boxes_c=[list(map(int, bx)) for bx in boxes], width_tiles=ridge_w * pitch))
+
+    # close slits: any empty run shorter than min_run between filled cells (row or column)
+    # would leave a 1-8 tile canyon the L1 stamper has no taught walls for
+    closed = 0
+    for _ in range(3):
+        for M2 in (mask, mask.T):
+            for r in range(M2.shape[0]):
+                row = M2[r]
+                xs = np.flatnonzero(row)
+                if len(xs) < 2:
+                    continue
+                gaps_ = np.flatnonzero(np.diff(xs) > 1)
+                for gi in gaps_:
+                    a_, b_ = xs[gi], xs[gi + 1]
+                    if b_ - a_ - 1 < min_run:
+                        row[a_ + 1:b_] = True
+                        closed += int(b_ - a_ - 1)
+
+    def to_t(b):
+        y0_, x0_, y1_, x1_ = b
+        return [margin + pitch * y0_, margin + pitch * x0_, margin + pitch * y1_, margin + pitch * x1_]
+
+    for m in mts:
+        m["body"] = to_t(m["body_c"])
+        for s in m["slots"]:
+            if "box_c" in s:
+                s["box"] = to_t(s["box_c"])
+    for r in ridges:
+        r["boxes"] = [to_t(b) for b in r["boxes_c"]]
+    return dict(seed=int(seed), size=[W, H], pitch=pitch, margin=margin, mask=mask,
+                mountains=mts, ridges=ridges, slit_cells_closed=closed)

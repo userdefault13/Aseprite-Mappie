@@ -1,0 +1,246 @@
+"""Round 10: one mid-size mountain range on a big map (e.g. 700x700 tiles).
+
+Additive. Uses main_topo.generate_range_topo for the layout and only the generator's
+existing taught building blocks for tiles:
+  L1 rim/plateau  : stamp_l1_mask + _apply_l1_unotch + _paint_walkable(15/16/101) + apply_l1_patches
+  L2 caps         : make_l2_on_l1 (per mountain) + stamp_l2_octagon / stamp_l2_rect + _paint_l2_cap_top
+  elevation change: connect_floor_diagonals + apply_l2_patches + foot / bump / south templates
+  U blocks        : Catalog.u_templates (Julius's U-slot L2 blocks, stamped verbatim, no mirror)
+  diag/south combo: Catalog.diag_elev_templates / south_templates placed only where their
+                    anchor tiles match the map exactly; otherwise logged as a gap.
+generate() is not touched. Writes ground (ts0) / L1 (ts0) / L2 (ts1) tilemap layers.
+"""
+from __future__ import annotations
+
+import json
+import random
+import struct
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+from . import main_parts as mp
+from . import main_topo as mt
+
+GROUND_ID = 102          # catalog tileset 0 id 102: plain grass (65,111,56), already in the tileset
+U_STANDALONE = ("N", "S", "W")   # east templates are 18x9 continuation strips, not blocks
+NEW_TS0_FIRST = 102      # combo ids >= 102 refer to Julius's 132-tile tileset 0
+
+
+def _erode(m: np.ndarray, r: int) -> np.ndarray:
+    out = m.copy()
+    H, W = m.shape
+    P = np.pad(m, r, constant_values=False)
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            out &= P[r + dy:r + dy + H, r + dx:r + dx + W]
+    return out
+
+
+def _fit_u(occ: np.ndarray, foot: np.ndarray, rng: random.Random):
+    """Lowest (southmost) placement of footprint inside occ, x nearest the centre."""
+    H, W = occ.shape
+    h, w = foot.shape
+    if h > H or w > W:
+        return None
+    cx = (W - w) // 2
+    xs = sorted(range(0, W - w + 1), key=lambda x: abs(x - cx))
+    for y in range(H - h, -1, -1):
+        for x in xs:
+            if not occ[y:y + h, x:x + w][foot].all():
+                continue
+            return y, x
+    return None
+
+
+def _match_combo(l1: np.ndarray, ids: np.ndarray):
+    """Positions where every template cell with a taught base id (<102) equals the map."""
+    anchors = [(r, c, int(v)) for (r, c), v in np.ndenumerate(ids) if 0 < v < NEW_TS0_FIRST]
+    h, w = ids.shape
+    H, W = l1.shape
+    if not anchors:
+        return []
+    r0, c0, v0 = anchors[0]
+    hits = []
+    for y, x in zip(*np.where(l1 == v0)):
+        y0, x0 = int(y) - r0, int(x) - c0
+        if y0 < 0 or x0 < 0 or y0 + h > H or x0 + w > W:
+            continue
+        if all(l1[y0 + r, x0 + c] == v for r, c, v in anchors):
+            hits.append((y0, x0))
+    return hits
+
+
+def fill_range(cat, topo: dict, seed: int) -> dict:
+    W, H = topo["size"]
+    rng = random.Random(int(seed) * 31 + 7)
+    rng_p = random.Random(int(seed) + 1_000_003)
+    l1 = np.zeros((H, W), np.int64)
+    l2 = np.zeros((H, W), np.int64)
+    missing: Counter = Counter()
+    gaps = []
+    mask = topo["mask"]
+    ox = oy = topo["margin"]
+    mp.stamp_l1_mask(l1, cat.pools["l1"], mask, ox, oy, rng_p, missing)
+    l1_occ = l1 != 0
+
+    octs, rects, u_placed, caps_all = [], [], [], []
+    for m in topo["mountains"]:
+        y0, x0, y1, x1 = m["body"]
+        y0, x0 = max(0, y0 - 2), max(0, x0 - 2)
+        y1, x1 = min(H, y1 + 2), min(W, x1 + 2)
+        crop = l1[y0:y1, x0:x1].copy()
+        m["l2"] = []
+        uslot = next((sl for sl in m["slots"] if sl["kind"] == "U"), None)
+        if uslot:
+            pref = [n for n in uslot["names"] if n in cat.u_templates]
+            rest = [k for k, t in cat.u_templates.items() if t["side"] in U_STANDALONE and k not in pref]
+            rng.shuffle(pref)
+            rng.shuffle(rest)
+            used = {u["name"] for u in u_placed}
+            names = sorted(pref, key=lambda k: k in used) + sorted(rest, key=lambda k: k in used)
+            occ = _erode(crop != 0, 3)
+            for k in names:
+                ids = np.asarray(cat.u_templates[k]["ids"], np.int64)
+                pos = _fit_u(occ, ids != 0, rng)
+                if pos:
+                    ty, tx = pos[0] + y0, pos[1] + x0
+                    u_placed.append(dict(name=k, y=int(ty), x=int(tx), h=int(ids.shape[0]), w=int(ids.shape[1]),
+                                         mountain=m["idx"], slot_side=uslot["side"], side=cat.u_templates[k]["side"]))
+                    m["l2"].append(dict(kind="U", name=k, y=int(ty), x=int(tx)))
+                    break
+            else:
+                gaps.append(dict(kind="u_template_no_fit", mountain=m["idx"], box=[y0, x0, y1, x1]))
+        if m["l2"]:
+            continue
+        if rng.random() < 0.25:
+            continue  # leave some mountains as bare L1 plateau
+        caps, _kinds = mp.make_l2_on_l1(crop, rng, margin=4)
+        for (tx, ty, n_n, n_mid) in caps[:2]:
+            tx, ty = tx + x0, ty + y0
+            if n_n >= 1 and n_mid == 0 and mp.stamp_l2_octagon(l2, cat, tx, ty, n_n):
+                octs.append((tx, ty - 1, 10 + 4 * n_n))
+                kind = "octagon"
+            else:
+                mp.stamp_l2_rect(l2, cat.pools["l2"], tx, ty, n_n, n_mid, rng_p, missing, ovr=cat.ovr)
+                mp._paint_l2_cap_top(l2, tx, ty, n_n, n_mid, cat.walkable_l2)
+                rects.append((tx, ty + 3 + 4 * n_mid, 10 + 4 * n_n))
+                kind = "rect"
+            caps_all.append((tx, ty, n_n, n_mid))
+            m["l2"].append(dict(kind=kind, x=int(tx), y=int(ty), n_n=int(n_n), n_mid=int(n_mid)))
+
+    mp._apply_l1_unotch(l1, mask, ox, oy, cat, missing)
+    mp._paint_walkable(l1, cat.walkable_l1, only={15, 16, 101})
+    n_l1_patches = mp.apply_l1_patches(l1, cat.l1_patches, cat.walkable_l1)
+    mp._paint_walkable(l2, cat.walkable_l2, only=set(cat.walkable_l2))
+    floor = mp.connect_floor_diagonals(l1, l2, octs, cat, rects)
+    touched = np.zeros(l2.shape, bool)
+    floor["feather_patches"] = mp.apply_l2_patches(l2, cat.l2_patches, cat.walkable_l2, touched)
+    floor["feather_l1"] = mp.apply_foot_templates(l1, l2, cat, octs, touched) if cat.foot_templates else {}
+    floor["bump"] = mp.apply_bump_templates(l1, l2, cat, octs, rects, seed)
+    prior = [(int(d[1]), int(d[2])) for d in floor["feather_l1"].get("done", [])]
+    prior += [(int(d[2]), int(d[3])) for d in floor["bump"].get("done", [])]
+    floor["south"] = mp.apply_south_templates(l1, l2, cat, octs, rects, prior)
+    # U blocks last, verbatim, so no pass rewrites his cells
+    for u in u_placed:
+        ids = np.asarray(cat.u_templates[u["name"]]["ids"], np.int64)
+        win = l2[u["y"]:u["y"] + u["h"], u["x"]:u["x"] + u["w"]]
+        win[ids != 0] = ids[ids != 0]
+
+    # taught tileset-0 combos: exact anchor match only (never forced)
+    combos = {}
+    for fam, tdict in (("diag_elev", cat.diag_elev_templates), ("south", cat.south_templates)):
+        for k, t in tdict.items():
+            ids = np.asarray(t["ids"], np.int64)
+            hits = _match_combo(l1, ids)
+            combos[k] = dict(hits=len(hits), placed=0)
+            if not hits:
+                gaps.append(dict(kind="%s_combo_no_exact_context" % fam, template=k,
+                                 note="anchor tiles (<102) never line up in this map; combo not placed",
+                                 cells=[]))
+            else:
+                # ids >=102 belong to the 132-tile tileset 0, absent from the generator's tileset 0
+                gaps.append(dict(kind="%s_combo_tiles_not_in_catalog_ts0" % fam, template=k,
+                                 cells=[list(map(int, h)) for h in hits[:50]]))
+    # candidate sites for those combos, so the gap list carries coordinates
+    for o in octs:
+        gaps.append(dict(kind="diag_elev_site_unfilled", cap="octagon", x=int(o[0]), y=int(o[1]), w=int(o[2])))
+    for m in topo["mountains"]:
+        y0, x0, y1, x1 = m["body"]
+        gaps.append(dict(kind="south_combo_site_unfilled", mountain=m["idx"], y=int(y1 - 1), x0=int(x0), x1=int(x1)))
+    for k, v in missing.items():
+        if not k.startswith("l2:octagon"):
+            gaps.append(dict(kind="stamp_missing", what=k, count=int(v)))
+    lev = np.zeros((H, W), np.uint8)
+    lev[l1 != 0] = 1
+    lev[l2 != 0] = 2
+    return dict(seed=int(seed), l1=l1, l2=l2, ground=np.full((H, W), GROUND_ID, np.int64), levels=lev,
+                octs=octs, rects=rects, u_placed=u_placed, caps=caps_all, combos=combos,
+                floor=floor, l1_patches=int(n_l1_patches), missing=dict(missing), gaps=gaps,
+                l1_occ_before=int(l1_occ.sum()))
+
+
+def write_ase3(path, cat, ground, l1, l2) -> None:
+    """ground (ts0) / L1 (ts0) / L2 (ts1) tilemap layers; embeds the catalog tilesets."""
+    from .main_gen import _tileset_chunk, _layer_chunk, _cel_chunk
+    ts0, ts1 = cat.ase.tilesets[0], cat.ase.tilesets[1]
+    H, W = l1.shape
+    chunks = (_tileset_chunk(ts0) + _tileset_chunk(ts1)
+              + _layer_chunk("ground", 0) + _layer_chunk("L1", 0) + _layer_chunk("L2", 1)
+              + _cel_chunk(0, ground, 0, 0) + _cel_chunk(1, l1, 0, 0) + _cel_chunk(2, l2, 0, 0))
+    n = 8
+    frame = struct.pack("<IHHHHI", 16 + len(chunks), 0xF1FA, n, 100, 0, n) + chunks
+    header = bytearray(128)
+    struct.pack_into("<I", header, 0, 128 + len(frame))
+    struct.pack_into("<HHHHH", header, 4, 0xA5E0, 1, W * ts0.tile_w, H * ts0.tile_h, 32)
+    struct.pack_into("<I", header, 14, 1)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_bytes(bytes(header) + frame)
+
+
+def render_png(cat, ground, l1, l2, max_px: int = 2048):
+    from PIL import Image
+    H, W = l1.shape
+    tw = cat.ase.tilesets[0].tile_w
+    # per-tile mean colour is too coarse; render at 1 px per 2x2 tile-pixels then resize
+    img = np.zeros((H * tw, W * tw, 4), np.uint8)
+    for grid, ts in ((ground, cat.ase.tilesets[0]), (l1, cat.ase.tilesets[0]), (l2, cat.ase.tilesets[1])):
+        T = ts.tiles[grid].transpose(0, 2, 1, 3, 4).reshape(H * tw, W * tw, 4)
+        a = T[..., 3:4].astype(np.float32) / 255
+        img[..., :3] = (T[..., :3] * a + img[..., :3] * (1 - a)).astype(np.uint8)
+        img[..., 3] = np.maximum(img[..., 3], T[..., 3])
+    im = Image.fromarray(img, "RGBA")
+    s = max_px / max(im.size)
+    if s < 1:
+        im = im.resize((int(im.size[0] * s), int(im.size[1] * s)), Image.LANCZOS)
+    return im
+
+
+def main(argv=None) -> None:
+    import argparse
+    ap = argparse.ArgumentParser(description="mid mountain range map (ground/L1/L2 tilemap layers)")
+    ap.add_argument("--seed", type=int, default=1001)
+    ap.add_argument("--size", type=int, nargs=2, default=(700, 700))
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    cat = mp.build_catalog()
+    topo = mt.generate_range_topo(a.seed, tuple(a.size))
+    r = fill_range(cat, topo, a.seed)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    stem = "range_%dx%d_seed%d" % (a.size[0], a.size[1], a.seed)
+    write_ase3(out / (stem + ".aseprite"), cat, r["ground"], r["l1"], r["l2"])
+    render_png(cat, r["ground"], r["l1"], r["l2"]).save(out / (stem + "_preview.png"))
+    np.save(out / (stem + "_levels.npy"), r["levels"])
+    np.savez_compressed(out / (stem + "_layers.npz"), ground=r["ground"], l1=r["l1"], l2=r["l2"])
+    topo_j = {k: v for k, v in topo.items() if k != "mask"}
+    (out / (stem + "_gaps.json")).write_text(json.dumps(dict(
+        seed=a.seed, size=list(a.size), topo=topo_j, u_placed=r["u_placed"], caps=r["caps"],
+        combos=r["combos"], missing=r["missing"], gaps=r["gaps"]), indent=1, default=int))
+    print(stem, "mountains", len(topo["mountains"]), "ridges", len(topo["ridges"]),
+          "L2 caps", len(r["caps"]), "U blocks", len(r["u_placed"]), "gaps", len(r["gaps"]))
+
+
+if __name__ == "__main__":
+    main()
