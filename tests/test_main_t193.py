@@ -61,12 +61,12 @@ def test_south_clear_helper_shortens_only_the_south_side():
 
 def test_patches_replay_exactly_on_seed_1057_only(cat, r1057):
     done = r1057["t193"]
-    assert sorted(p["id"] for p in done["L1"]) == ["r5_south_face_extension", "r6_oct_east_l1", "r6_oct_west_l1"]
+    assert sorted(p["id"] for p in done["L1"]) == ["r3_nw_bevel_shift_filled", "r5_south_face_extension", "r6_oct_east_l1", "r6_oct_west_l1"]
     assert sorted(p["id"] for p in done["L2"]) == ["r2_east_wall_jog", "r4_nw_chamfer", "r6_oct_cap"]
     other = mr.fill_range(cat, mt.generate_range_topo(1058, (700, 700)), 1058)
     assert other["t193"] == {"L1": [], "L2": []}
     # a pinned patch never fires on the periodic walls elsewhere in the same map
-    assert len({(p["y"], p["x"]) for p in done["L1"] + done["L2"]}) == 6
+    assert len({(p["y"], p["x"]) for p in done["L1"] + done["L2"]}) == 7
 
 
 def test_edited_cells_match_his_file_ids_and_stay_off_l1_inside_l2_mixing(r1057):
@@ -83,3 +83,15 @@ def test_edited_cells_match_his_file_ids_and_stay_off_l1_inside_l2_mixing(r1057)
         h, w = q["chg"].shape
         win = l2[p["y"]:p["y"] + h, p["x"]:p["x"] + w]
         assert (win[q["chg"]] == q["fixed"][q["chg"]]).all()
+
+
+def test_region3_holes_are_filled_with_phase_and_legal_stub_fix(r1057):
+    """Julius moved the NW bevel (intended) and left 12 empty cells; we fill them and the leftover stubs."""
+    l1 = r1057["l1"]
+    trio = (15, 16, 101)
+    holes = [(y, x) for y in range(373, 376) for x in range(542, 546)]
+    assert all(l1[y, x] == trio[(x + y) % 3] for y, x in holes)
+    assert (l1[373, 546], l1[374, 546], l1[375, 546], l1[375, 547]) == (16, 101, 15, 38)
+    assert "r3_nw_bevel_shift_filled" in [p["id"] for p in r1057["t193"]["L1"]]
+    # the plateau in that window has no grass holes
+    assert (l1[373:376, 542:546] != 0).all()

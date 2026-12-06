@@ -5,6 +5,7 @@ What it carries (load only, auto_placement stays false):
     his ids are copied into the cells he changed. Nothing is invented; every id is one he placed.
   * the pairs his edits placed, so the legality check treats them as taught.
 The L2 block lift (U blocks / caps clear of the L1 south face) is a generalised rule in main_range.south_clear.
+Region 3 (the NW bevel Julius moved, plus the 12 plateau cells he forgot to fill and the leftover stubs) is an exact pinned patch like the others.
 """
 from __future__ import annotations
 
