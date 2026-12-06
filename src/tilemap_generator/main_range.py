@@ -138,7 +138,20 @@ def fill_range(cat, topo: dict, seed: int) -> dict:
     connectors = mcon.apply_south_bays(l1, topo["ridges"])  # round-10c: straight south face at every ridge bay
     n_l1_patches += len(connectors["done"])
     gaps.extend(connectors["gaps"])
-    gaps.extend(mcon.north_gaps(topo["ridges"]))
+    corners = mcon.inner_corners(topo)
+    s_owned = set()
+    for rd in topo["ridges"]:
+        if len(rd["boxes"]) == 1:
+            by0, bx0, by1, bx1 = rd["boxes"][0]
+            s_owned |= {(by1 - 2, bx0 - 2), (by1 - 2, bx1)}
+    north = mcon.apply_north(l1, corners)  # round-10d: straight north face / bevels at NE, NW inner corners
+    sw = mcon.apply_sw(l1, corners, s_owned)  # round-10d: isolated SW staircase
+    gaps.extend(north["gaps"])
+    gaps.extend(sw["gaps"])
+    for c in corners:
+        if c["corner"] in ("SE", "SW") and (c["y"], c["x"]) in s_owned and any(
+                d for d in connectors["done"] if d["box"][2] - 2 == c["y"]):
+            c["resolved_by"] = "r10c_south_straight_face"
     mp._paint_walkable(l2, cat.walkable_l2, only=set(cat.walkable_l2))
     floor = mp.connect_floor_diagonals(l1, l2, octs, cat, rects)
     touched = np.zeros(l2.shape, bool)
@@ -182,7 +195,7 @@ def fill_range(cat, topo: dict, seed: int) -> dict:
     lev[l1 != 0] = 1
     lev[l2 != 0] = 2
     return dict(seed=int(seed), l1=l1, l2=l2, ground=np.full((H, W), GROUND_ID, np.int64), levels=lev,
-                octs=octs, rects=rects, connectors=connectors, u_placed=u_placed, caps=caps_all, combos=combos,
+                octs=octs, rects=rects, connectors=connectors, north=north, sw=sw, corners=corners, u_placed=u_placed, caps=caps_all, combos=combos,
                 floor=floor, l1_patches=int(n_l1_patches), missing=dict(missing), gaps=gaps,
                 l1_occ_before=int(l1_occ.sum()))
 

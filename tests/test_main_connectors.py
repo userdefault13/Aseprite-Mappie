@@ -65,12 +65,14 @@ def test_south_bay_rebuilt_for_several_widths():
         assert l1[top, x1 - 1] == 15
 
 
-def test_south_bay_second_right_joint_variant_is_not_forced():
-    l1, ridges, _ = _bay(10, right=S["right_joints"][1])
+def test_south_bay_variant_right_joint_closes_on_n4():
+    # round 10d (Julius's ridge 0-1 face): the 37 36 52 joint pairs with column N4, never N2
+    l1, ridges, (y0, x0, y1, x1, top) = _bay(10, right=S["right_joints"][1])
     before = l1.copy()
     rep = mc.apply_south_bays(l1, ridges)
-    assert not rep["done"] and rep["gaps"][0]["reason"] == "patched window has unseen pairs"
-    assert np.array_equal(l1, before)  # unseen pairs -> nothing placed
+    assert rep["done"] and rep["done"][0]["path"].endswith("4")
+    assert list(l1[top:top + 5, x1 - 2]) == COLS["N4"]
+    assert not mc._unseen_at_changes(before, l1, mc.load_north()["legal"])
 
 
 def test_south_bay_unknown_joint_or_jog_is_logged_not_forced():
@@ -92,13 +94,11 @@ def test_south_bay_idempotent():
     assert not rep["done"] and np.array_equal(l1, once)
 
 
-def test_north_is_reported_unresolved():
-    g = mc.north_gaps([dict(a=0, b=1, boxes=[[1, 2, 17, 14]]), dict(a=1, b=2, boxes=[[0, 0, 4, 4], [4, 4, 8, 8]])])
-    assert len(g) == 1 and g[0]["kind"] == "r10c_north_bay_unresolved"
-
-
 def test_range_seed_1003_only_ridge_windows_change(monkeypatch):
     cat = mp.build_catalog()
+    noop = lambda *a, **k: dict(done=[], gaps=[])
+    monkeypatch.setattr(mc, "apply_north", noop)  # the round-10d north / SW pass has its own tests
+    monkeypatch.setattr(mc, "apply_sw", noop)
     topo = mt.generate_range_topo(1003, (700, 700))
     after = mr.fill_range(cat, topo, 1003)
     monkeypatch.setattr(mc, "apply_south_bays", lambda l1, ridges, cfg=None: dict(done=[], gaps=[]))
@@ -111,9 +111,8 @@ def test_range_seed_1003_only_ridge_windows_change(monkeypatch):
         y0, x0, y1, x1 = d["box"]
         allow[y1 - 10:y1 + 1, x0 - 1:x1 + 1] = True
     assert diff.any() and not (diff & ~allow).any()
-    assert [d["box"] for d in after["connectors"]["done"]] == [[303, 265, 319, 287], [313, 415, 329, 435], [395, 557, 411, 571]]
-    assert any(g["kind"] == "r10c_north_bay_unresolved" for g in after["gaps"])
+    assert [d["box"] for d in after["connectors"]["done"]] == [[417, 115, 433, 137], [303, 265, 319, 287], [313, 415, 329, 435], [395, 557, 411, 571]]
     for d in after["connectors"]["done"]:  # every pair touching a changed cell (face or re-picked plateau cell) is legal
         y0, x0, y1, x1 = d["box"]
         sl = (slice(y1 - 12, y1 + 1), slice(x0 - 4, x1 + 5))
-        assert not mc._unseen_at_changes(before["l1"][sl], after["l1"][sl], CFG["legal"])
+        assert not mc._unseen_at_changes(before["l1"][sl], after["l1"][sl], mc.load_north()["legal"])
