@@ -23,6 +23,7 @@ import numpy as np
 from . import main_connectors as mcon
 from . import main_parts as mp
 from . import main_topo as mt
+from . import main_t193 as mt193
 
 GROUND_ID = 102          # catalog tileset 0 id 102: plain grass (65,111,56), already in the tileset
 U_STANDALONE = ("N", "S", "W")   # east templates are 18x9 continuation strips, not blocks
@@ -36,6 +37,19 @@ def _erode(m: np.ndarray, r: int) -> np.ndarray:
     for dy in range(-r, r + 1):
         for dx in range(-r, r + 1):
             out &= P[r + dy:r + dy + H, r + dx:r + dx + W]
+    return out
+
+
+U_SOUTH_CLEAR = 3   # round 12 (Julius's t193 edit): the L2 south face ends >= 1 flat plateau row above the L1 south face
+
+
+def south_clear(occ: np.ndarray, extra: int = U_SOUTH_CLEAR) -> np.ndarray:
+    """occ minus its southmost `extra` rows per column (anchor cell must also be inside occ `extra` rows lower)."""
+    out = occ.copy()
+    for k in range(1, extra + 1):
+        sh = np.zeros_like(occ)
+        sh[:-k] = occ[k:]
+        out &= sh
     return out
 
 
@@ -102,9 +116,11 @@ def fill_range(cat, topo: dict, seed: int) -> dict:
             used = {u["name"] for u in u_placed}
             names = sorted(pref, key=lambda k: k in used) + sorted(rest, key=lambda k: k in used)
             occ = _erode(crop != 0, 3)
+            occ_s = south_clear(occ)
             for k in names:
                 ids = np.asarray(cat.u_templates[k]["ids"], np.int64)
-                pos = _fit_u(occ, ids != 0, rng)
+                # "continue" templates carry their own south L1 context (Julius patched that one by hand): keep them as before
+                pos = _fit_u(occ if "continue" in k else occ_s, ids != 0, rng)
                 if pos:
                     ty, tx = pos[0] + y0, pos[1] + x0
                     u_placed.append(dict(name=k, y=int(ty), x=int(tx), h=int(ids.shape[0]), w=int(ids.shape[1]),
@@ -191,11 +207,12 @@ def fill_range(cat, topo: dict, seed: int) -> dict:
     for k, v in missing.items():
         if not k.startswith("l2:octagon"):
             gaps.append(dict(kind="stamp_missing", what=k, count=int(v)))
+    t193 = mt193.apply_t193(l1, l2, cat.walkable_l1, cat.walkable_l2)  # round 12: exact replays of his t193 edit
     lev = np.zeros((H, W), np.uint8)
     lev[l1 != 0] = 1
     lev[l2 != 0] = 2
     return dict(seed=int(seed), l1=l1, l2=l2, ground=np.full((H, W), GROUND_ID, np.int64), levels=lev,
-                octs=octs, rects=rects, connectors=connectors, north=north, sw=sw, corners=corners, u_placed=u_placed, caps=caps_all, combos=combos,
+                octs=octs, rects=rects, t193=t193, connectors=connectors, north=north, sw=sw, corners=corners, u_placed=u_placed, caps=caps_all, combos=combos,
                 floor=floor, l1_patches=int(n_l1_patches), missing=dict(missing), gaps=gaps,
                 l1_occ_before=int(l1_occ.sum()))
 
