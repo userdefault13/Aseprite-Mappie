@@ -24,6 +24,7 @@ from . import main_connectors as mcon
 from . import main_parts as mp
 from . import main_topo as mt
 from . import main_t193 as mt193
+from . import main_r13 as mr13
 
 GROUND_ID = 102          # catalog tileset 0 id 102: plain grass (65,111,56), already in the tileset
 U_STANDALONE = ("N", "S", "W")   # east templates are 18x9 continuation strips, not blocks
@@ -87,7 +88,7 @@ def _match_combo(l1: np.ndarray, ids: np.ndarray):
     return hits
 
 
-def fill_range(cat, topo: dict, seed: int) -> dict:
+def fill_range(cat, topo: dict, seed: int, hills: int = 0) -> dict:
     W, H = topo["size"]
     rng = random.Random(int(seed) * 31 + 7)
     rng_p = random.Random(int(seed) + 1_000_003)
@@ -208,24 +209,29 @@ def fill_range(cat, topo: dict, seed: int) -> dict:
         if not k.startswith("l2:octagon"):
             gaps.append(dict(kind="stamp_missing", what=k, count=int(v)))
     t193 = mt193.apply_t193(l1, l2, cat.walkable_l1, cat.walkable_l2)  # round 12: exact replays of his t193 edit
+    mins_dropped = mr13.enforce_mins(l1)  # round 13: no L1 piece below his smallest mountain (7 rows x 6 cols); no-op on range maps
+    hills_placed = []
+    if hills:  # round 13: opt-in small mountains (diamonds / diagonal rectangles / kits); default 0 leaves every old output unchanged
+        mr13.attach(cat)
+        hills_placed = mr13.place_hills(l1, l2, seed, int(hills))
     lev = np.zeros((H, W), np.uint8)
     lev[l1 != 0] = 1
     lev[l2 != 0] = 2
     return dict(seed=int(seed), l1=l1, l2=l2, ground=np.full((H, W), GROUND_ID, np.int64), levels=lev,
                 octs=octs, rects=rects, t193=t193, connectors=connectors, north=north, sw=sw, corners=corners, u_placed=u_placed, caps=caps_all, combos=combos,
                 floor=floor, l1_patches=int(n_l1_patches), missing=dict(missing), gaps=gaps,
-                l1_occ_before=int(l1_occ.sum()))
+                l1_occ_before=int(l1_occ.sum()), mins_dropped=mins_dropped, hills=hills_placed)
 
 
 def write_ase3(path, cat, ground, l1, l2) -> None:
-    """ground (ts0) / L1 (ts0) / L2 (ts1) tilemap layers; embeds the catalog tilesets."""
+    """ground (ts0) / L1 (ts0) / L2 (ts1) tilemap layers; embeds the catalog tilesets. l2=None writes ground + L1 only."""
     from .main_gen import _tileset_chunk, _layer_chunk, _cel_chunk
     ts0, ts1 = cat.ase.tilesets[0], cat.ase.tilesets[1]
     H, W = l1.shape
     chunks = (_tileset_chunk(ts0) + _tileset_chunk(ts1)
-              + _layer_chunk("ground", 0) + _layer_chunk("L1", 0) + _layer_chunk("L2", 1)
-              + _cel_chunk(0, ground, 0, 0) + _cel_chunk(1, l1, 0, 0) + _cel_chunk(2, l2, 0, 0))
-    n = 8
+              + _layer_chunk("ground", 0) + _layer_chunk("L1", 0) + (_layer_chunk("L2", 1) if l2 is not None else b"")
+              + _cel_chunk(0, ground, 0, 0) + _cel_chunk(1, l1, 0, 0) + (_cel_chunk(2, l2, 0, 0) if l2 is not None else b""))
+    n = 8 if l2 is not None else 6
     frame = struct.pack("<IHHHHI", 16 + len(chunks), 0xF1FA, n, 100, 0, n) + chunks
     header = bytearray(128)
     struct.pack_into("<I", header, 0, 128 + len(frame))
@@ -261,11 +267,24 @@ def main(argv=None) -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--forest-lakes", action="store_true",
                     help="also plan lakes + forests around the range, painted with the repo 16px terrain painter (needs Aseprite)")
+    ap.add_argument("--hills", type=int, default=0, help="round 13: drop N small mountains (his diamonds / diagonal rectangles / kits) on bare ground")
+    ap.add_argument("--small-mountains", action="store_true", help="round 13 test map: every smallest-mountain template, mirrored and not (ground + L1 only)")
     ap.add_argument("--terrain-root", default=None, help="repo root holding examples/ for the painter (default: this checkout)")
     a = ap.parse_args(argv)
     cat = mp.build_catalog()
+    if a.small_mountains:
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        ground, l1, placed = mr13.small_map(cat)
+        stem = "small_mountains_l1_diagonals_mins"
+        write_ase3(out / (stem + ".aseprite"), cat, ground, l1, None)
+        render_png(cat, ground, l1, np.zeros_like(l1)).save(out / (stem + "_preview.png"))
+        np.savez_compressed(out / (stem + "_layers.npz"), ground=ground, l1=l1)
+        (out / (stem + "_placed.json")).write_text(json.dumps(dict(placed=placed, min_violations=mr13.min_violations(l1)), indent=1, default=int))
+        print(stem, "placed", len(placed), "violations", len(mr13.min_violations(l1)))
+        return
     topo = mt.generate_range_topo(a.seed, tuple(a.size))
-    r = fill_range(cat, topo, a.seed)
+    r = fill_range(cat, topo, a.seed, hills=a.hills)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     stem = "range_%dx%d_seed%d" % (a.size[0], a.size[1], a.seed)
