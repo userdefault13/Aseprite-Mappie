@@ -242,6 +242,9 @@ def main(argv=None) -> None:
     ap.add_argument("--seed", type=int, default=1001)
     ap.add_argument("--size", type=int, nargs=2, default=(700, 700))
     ap.add_argument("--out", required=True)
+    ap.add_argument("--forest-lakes", action="store_true",
+                    help="also plan lakes + forests around the range, painted with the repo 16px terrain painter (needs Aseprite)")
+    ap.add_argument("--terrain-root", default=None, help="repo root holding examples/ for the painter (default: this checkout)")
     a = ap.parse_args(argv)
     cat = mp.build_catalog()
     topo = mt.generate_range_topo(a.seed, tuple(a.size))
@@ -249,6 +252,20 @@ def main(argv=None) -> None:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     stem = "range_%dx%d_seed%d" % (a.size[0], a.size[1], a.seed)
+    if a.forest_lakes:
+        from . import main_world as mw
+        root = Path(a.terrain_root) if a.terrain_root else Path(__file__).resolve().parents[2]
+        plan = mw.plan_terrain(r["l1"], r["l2"], a.seed)
+        terr = mw.paint_terrain(plan["grid"], a.seed, root, r["l1"].shape)
+        stem = "range_forest_lakes_%dx%d_seed%d" % (a.size[0], a.size[1], a.seed)
+        layers = mw.write_world_ase(out / (stem + ".aseprite"), cat, r["ground"], r["l1"], r["l2"], terr)
+        mw.render_world_png(cat, r["ground"], r["l1"], r["l2"], terr).save(out / (stem + "_preview.png"))
+        (out / (stem + "_world.json")).write_text(json.dumps(dict(
+            seed=a.seed, layers=layers, plan=plan["counts"], lakes=plan["lakes"], terrain_tiles=int(terr["tiles"].shape[0]),
+            painted_crops=terr["painted_crops"], clearance_terrain_tiles=mw.clearance(plan["grid"], plan["occ"]),
+            clearance_cells=mw.cell_clearance(r["l1"], r["l2"], terr["grids"])), indent=1, default=int))
+        print(stem, "layers", layers, plan["counts"])
+        return
     write_ase3(out / (stem + ".aseprite"), cat, r["ground"], r["l1"], r["l2"])
     render_png(cat, r["ground"], r["l1"], r["l2"]).save(out / (stem + "_preview.png"))
     np.save(out / (stem + "_levels.npy"), r["levels"])
