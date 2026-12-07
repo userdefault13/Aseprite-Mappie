@@ -215,8 +215,9 @@ def _grow_mode(free: np.ndarray, avail: np.ndarray, seed_variant: int, ladder: b
         steps.append((spec_name(spec), y, x))
 
 
-def grow_mask(target: np.ndarray, existing: np.ndarray | None = None, max_formations: int = 100000) -> dict:
-    """Fill a boolean target mask (8px cells) with grown formations. Returns dict(l1, formations, stats)."""
+def grow_mask(target: np.ndarray, existing: np.ndarray | None = None, max_formations: int = 100000, variant_offset: int = 0) -> dict:
+    """Fill a boolean target mask (8px cells) with grown formations. Returns dict(l1, formations, stats).
+    variant_offset (default 0 = unchanged output) shifts which of his 4 rect-body variants each formation uses (the mountain seed)."""
     H, W = target.shape
     l1 = np.zeros((H, W), np.int64) if existing is None else existing.copy()
     from .main_world import _label
@@ -236,7 +237,7 @@ def grow_mask(target: np.ndarray, existing: np.ndarray | None = None, max_format
         while len(forms) < max_formations:
             occ = l1[y0p:y1p, x0p:x1p] != 0
             free = avail & ~_dilate1(occ)
-            f = _grow_one(free, avail, len(forms))
+            f = _grow_one(free, avail, len(forms) + variant_offset)
             if f is None:
                 break
             ids = spec_ids(tuple(f["spec"]))

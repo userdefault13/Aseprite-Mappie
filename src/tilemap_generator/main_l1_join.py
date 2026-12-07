@@ -441,9 +441,9 @@ def fill_pass(l1: np.ndarray, target: np.ndarray, win: int = 16, stride: int = 4
     return out, patches
 
 
-def grow_mask(target: np.ndarray) -> dict:
+def grow_mask(target: np.ndarray, variant_offset: int = 0) -> dict:
     """Round 14 growth from the smallest mountain, then the round-15 join fill (his L/U join windows)."""
-    base = grow.grow_mask(target)
+    base = grow.grow_mask(target, variant_offset=variant_offset)
     _EXTRA_W2.clear()
     for f in base["formations"]:
         _EXTRA_W2.update(windows2(grow.spec_ids(tuple(f["spec"]))))
