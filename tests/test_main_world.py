@@ -93,13 +93,13 @@ def test_write_world_ase_roundtrip_has_three_tilesets_and_no_empty_layer(tmp_pat
     terrain = dict(tiles=tiles, grids=grids)
     out = tmp_path / "w.aseprite"
     layers = mw.write_world_ase(out, cat, np.full((H, W), 102, np.int64), l1, l2, terrain)
-    assert layers == ["ground", "lake", "forest", "L1", "L2"]
+    assert layers == ["ground", "lake", "forest", "mountain", "L2"]
     b = at.read(str(out))
     assert [l.name for l in b.layers] == layers and sorted(b.tilesets) == [0, 1, 2]
     assert b.tilesets[2].tiles.shape == (4, 8, 8, 4)
     got = {b.layers[c.layer].name: np.asarray(c.ids) for c in b.cels}
     assert all(v.any() for v in got.values())
-    assert np.array_equal(got["lake"], grids["lake"]) and np.array_equal(got["L1"], l1)
+    assert np.array_equal(got["lake"], grids["lake"]) and np.array_equal(got["mountain"], l1)
     assert {l.name: l.tileset_id for l in b.layers}["lake"] == 2
 
 

@@ -114,13 +114,13 @@ def test_enforce_mins_drops_undersized_and_keeps_minimum():
 def test_hills_respect_min_size_and_margin(cat):
     topo = mt.generate_range_topo(1057, (700, 700))
     base = mr.fill_range(cat, topo, 1057)
-    r = mr.fill_range(cat, topo, 1057, hills=5)
-    assert len(r["hills"]) == 5 and not r13.min_violations(r["l1"])
+    r = mr.fill_range(cat, topo, 1057, mountains=5)
+    assert len(r["mountains"]) == 5 and r["hills"] == r["mountains"] and not r13.min_violations(r["l1"])
     diff = (r["l1"] != base["l1"])
     assert diff.sum() > 0 and np.array_equal(r["l2"], base["l2"])
     comps, _ = r13.components(r["l1"])
     assert len(comps) == 1 + 5
-    assert not mr.fill_range(cat, topo, 1057)["hills"]
+    assert not mr.fill_range(cat, topo, 1057)["mountains"]
 
 
 def test_range_default_has_no_new_ids_and_no_violations():

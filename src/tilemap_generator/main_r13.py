@@ -224,6 +224,10 @@ def small_map(cat, size=(150, 110)):
         ["mini_7x6", "mini_7x6_mirror", "mini_9x8", "mini_9x8_mirror", "mini_10x10", "mini_10x10_mirror", "mini_13x10", "mini_13x10_mirror"],
         ["diag_rect_NW_SE", "diag_rect_NE_SW", "vkit_m0", "vkit_m1", "hkit_k0", "hkit_k1", "hkit_k2", "hkit_k4"],
     ]
+    from . import main_l1_grow as grow  # round 14: third row = the growth ladder, smallest mountain first
+    ladder = ["hkit_k0", "mini_7x6", "vkit_m1", "diag_rect_NE_SW", "mini_10x10", "mini_13x10", "rect_14x10", "rect_16x16"]
+    tpl = dict(tpl, rect_14x10=grow.rect_body(7, 5), rect_16x16=grow.rect_body(8, 8))
+    rows = rows + [ladder]
     placed = []
     y = 10
     for row in rows:

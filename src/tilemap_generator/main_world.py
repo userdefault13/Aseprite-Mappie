@@ -310,7 +310,7 @@ def paint_terrain(grid: np.ndarray, seed: int, root: Path, size_cells) -> dict:
 
 
 def write_world_ase(path, cat, ground, l1, l2, terrain: dict) -> list:
-    """Layers bottom to top: ground, lake, lake bank, forest, L1, L2 (no empty layers). Tilesets: 0, 1 = main, 2 = terrain."""
+    """Layers bottom to top: ground, lake, lake bank, forest, mountain (= L1), L2 (no empty layers). Tilesets: 0, 1 = main, 2 = terrain."""
     import struct
     from .ase_tilemap import Tileset
     from .main_gen import _tileset_chunk, _layer_chunk, _cel_chunk
@@ -321,7 +321,7 @@ def write_world_ase(path, cat, ground, l1, l2, terrain: dict) -> list:
         g = terrain["grids"][name]
         if g.any():
             layers.append((name, 2, g))
-    layers += [("L1", 0, l1), ("L2", 1, l2)]
+    layers += [("mountain", 0, l1)] + ([("L2", 1, l2)] if l2 is not None and l2.any() else [])
     H, W = l1.shape
     chunks = _tileset_chunk(ts0) + _tileset_chunk(ts1) + _tileset_chunk(ts2)
     chunks += b"".join(_layer_chunk(n, t) for n, t, _g in layers)
