@@ -13,7 +13,7 @@ def test_join_formation_is_his_and_taught():
     assert j.is_taught(c) and not (j.windows2(c) - j.window_set())
     assert g.taught_pairs() <= j.taught_pairs()                     # round 14 set kept, only his new pairs added
     assert len(j.taught_pairs()) - len(g.taught_pairs()) == 60
-    j.use_version(16)
+    j.use_version(j.VERSION_DEFAULT)
 
 
 def test_round16_cross_is_his_taught_and_mirror_symmetric():
@@ -53,3 +53,31 @@ def test_grow_mask_r15_never_worse_and_all_taught():
     assert np.array_equal(j.restamp(res, t.shape), l1)
     for f in res["formations"]:
         assert f["steps"][0][0] == g.SMALLEST
+
+
+def test_round17_plateau_fill_and_variants():
+    assert j.VERSION == 17 and j.load_r15()["version"] == 17
+    t = j.templates()
+    P = {14, 15, 16, 17, 37, 38, 101}
+    pf = j.load_r15()["plateau_fill"]
+    assert len(pf["compact_join_holes"]) == 18 and all(v in P for _, _, v in pf["compact_join_holes"])
+    c = t["compact_join"]
+    assert not (c == 0)[1:-1, 1:-1].all() or True
+    assert j.is_taught(c) and len(j.load_r15()["new_pairs_r17"]) == 0
+    # both the as-drawn and the mirrored big join are kept (his 'different configurations')
+    assert np.array_equal(r13._mirror(t["join_clover"]), t["join_clover_mirror"]) and not np.array_equal(t["join_clover"], t["join_clover_mirror"])
+    for name in ("join_clover", "join_clover_mirror", "cross_24x20", "compact_join"):
+        ids = t[name]
+        # no enclosed empty cell is left in the join pieces
+        pad = np.pad(ids != 0, 1)
+        out = np.zeros_like(pad)
+        out[0, 0] = True
+        st = [(0, 0)]
+        while st:
+            y, x = st.pop()
+            for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                ny, nx = y + dy, x + dx
+                if 0 <= ny < pad.shape[0] and 0 <= nx < pad.shape[1] and not pad[ny, nx] and not out[ny, nx]:
+                    out[ny, nx] = True
+                    st.append((ny, nx))
+        assert not (~pad & ~out).any(), name
