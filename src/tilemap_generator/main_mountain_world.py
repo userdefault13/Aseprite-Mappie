@@ -156,7 +156,7 @@ def render(cat, terrain: dict, mountain: np.ndarray, max_px: int = 2048):
 
 
 def build(ascii_path, cfg_path, assets_root, out_dir, window=None, seed: int = 500, pad: int = 4, code_root=None, stem="world_500_mountain",
-          joins: bool = False, mountain_seed: int = 0):
+          joins: bool = False, mountain_seed: int = 0, grow_from_center: bool = False):
     """window = (y0, x0, h, w) in 16px cells of the ASCII (None = whole map)."""
     from . import main_parts as mp
     A = load_ascii(ascii_path)
@@ -178,7 +178,10 @@ def build(ascii_path, cfg_path, assets_root, out_dir, window=None, seed: int = 5
     target = np.kron(target16, np.ones((2, 2), np.int64)).astype(bool)
     if joins:  # round 15: then join / extend through his L/U join windows (main_l1_join)
         from . import main_l1_join as join
-        res = join.grow_mask(target, variant_offset=mountain_seed)
+        if grow_from_center:  # round 19: one smallest mountain at the mask centre of mass, expanded outward
+            res = join.grow_from_center(target)
+        else:
+            res = join.grow_mask(target, variant_offset=mountain_seed)
     else:
         res = grow.grow_mask(target, variant_offset=mountain_seed)
     cat = mp.build_catalog()
@@ -186,7 +189,7 @@ def build(ascii_path, cfg_path, assets_root, out_dir, window=None, seed: int = 5
     layers = write_world_ase(out_dir / (stem + ".aseprite"), cat, terrain, res["l1"])
     render(cat, terrain, res["l1"]).save(out_dir / (stem + "_preview.png"))
     np.savez_compressed(out_dir / (stem + "_mountain.npz"), mountain=res["l1"], target=target)
-    rep = dict(ascii=str(ascii_path), window_16px=list(window), seed=seed, mountain_seed=mountain_seed, layers=layers, stats=res["stats"],
+    rep = dict(ascii=str(ascii_path), window_16px=list(window), seed=seed, mountain_seed=mountain_seed, grow_from_center=bool(grow_from_center), layers=layers, stats=res["stats"],
                coverage_pct=round(100.0 * res["stats"]["covered"] / max(1, res["stats"]["target_cells"]), 1),
                untaught_pairs=len(r13.pairs(res["l1"]) - (join.taught_pairs() if joins else grow.taught_pairs())), joins=bool(joins), patches=res.get("patches", []), min_violations=len(r13.min_violations(res["l1"])),
                formations=res["formations"])
@@ -207,11 +210,12 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--joins", action="store_true", help="round 15: join/extend formations with his taught L/U join pieces")
     ap.add_argument("--mountain-seed", type=int, default=0, help="round 18: shifts the rect-body variant each formation uses (0 = as before)")
+    ap.add_argument("--grow-from-center", action="store_true", help="round 19: seed one smallest mountain at the centre of mass of each mask component and expand it (needs --joins)")
     a = ap.parse_args(argv)
     rep, _t, _r = build(a.ascii, a.terrain_config, a.assets_root, a.out, tuple(a.window) if a.window else None, a.seed,
-                        code_root=a.painter_root, stem=a.stem, joins=a.joins, mountain_seed=a.mountain_seed)
+                        code_root=a.painter_root, stem=a.stem, joins=a.joins, mountain_seed=a.mountain_seed, grow_from_center=a.grow_from_center)
     print(a.stem, "layers", rep["layers"], "coverage %", rep["coverage_pct"], "untaught", rep["untaught_pairs"],
-          "violations", rep["min_violations"], {k: v for k, v in rep["stats"].items() if k != "stop"}, rep["stats"]["stop"])
+          "violations", rep["min_violations"], {k: v for k, v in rep["stats"].items() if k != "stop"}, rep["stats"].get("stop", rep["stats"].get("stops")))
 
 
 if __name__ == "__main__":

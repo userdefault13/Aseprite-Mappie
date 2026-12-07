@@ -458,6 +458,204 @@ def grow_mask(target: np.ndarray, variant_offset: int = 0) -> dict:
     return dict(l1=l1, formations=base["formations"], patches=patches, stats=st, dropped=dropped)
 
 
+def _components8(m: np.ndarray) -> int:
+    from collections import deque
+    occ = m != 0
+    seen = np.zeros(occ.shape, bool)
+    n = 0
+    H, W = occ.shape
+    for y0, x0 in zip(*np.nonzero(occ)):
+        if seen[y0, x0]:
+            continue
+        n += 1
+        q = deque([(int(y0), int(x0))])
+        seen[y0, x0] = True
+        while q:
+            a, b = q.popleft()
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    p, e = a + dy, b + dx
+                    if 0 <= p < H and 0 <= e < W and occ[p, e] and not seen[p, e]:
+                        seen[p, e] = True
+                        q.append((p, e))
+    return n
+
+
+def grow_from_center(target: np.ndarray, node_limit: int = 300000) -> dict:
+    """Round 19 (Julius t221u): one smallest mountain (hkit_k0) seeded at the centre of mass of each connected mask
+    component, then the SAME formation is expanded by re-solving a frontier band with his taught 2x2 windows (joins,
+    cross-to-rect, plateau checkerboard). Only the piece holding the seed is kept, so a connected mask gives one
+    connected mountain. Growth stops where no taught window continues it."""
+    target = np.asarray(target, bool)
+    H, W = target.shape
+    from .main_world import _label
+    lab, n = _label(target, True)
+    out = np.zeros((H, W), np.int64)
+    seeds = []
+    stops = []
+    seed = grow.fixed_templates()[grow.SMALLEST]
+    for i in range(1, n + 1):
+        comp = lab == i
+        ys, xs = np.nonzero(comp)
+        cy, cx = ys.mean(), xs.mean()
+        best = None
+        for y in range(int(cy) - 12, int(cy) + 12):
+            for x in range(int(cx) - 12, int(cx) + 12):
+                if y < 0 or x < 0 or y + seed.shape[0] > H or x + seed.shape[1] > W:
+                    continue
+                if grow._fits(comp, seed, y, x):
+                    d = (y + seed.shape[0] / 2 - cy) ** 2 + (x + seed.shape[1] / 2 - cx) ** 2
+                    if best is None or d < best[0]:
+                        best = (d, y, x)
+        if best is None:
+            stops.append(dict(component=i, reason="smallest mountain does not fit"))
+            continue
+        _, sy, sx = best
+        cur = np.zeros((H, W), np.int64)
+        r13.stamp(cur, seed, sy, sx)
+        seeds.append(dict(component=i, y=sy, x=sx, com=[round(float(cy), 2), round(float(cx), 2)]))
+        R = 4
+        while True:
+            unc = comp & (cur == 0)
+            if not unc.any():
+                break
+            near_unc = unc.copy()
+            for _ in range(3):
+                near_unc = grow._dilate1(near_unc)
+            band = cur != 0
+            for _ in range(R):
+                band = grow._dilate1(band)
+            var = comp & band & ((cur == 0) | near_unc)
+            prefer = np.where(cur != 0, cur, -1)
+            r = fill_region(cur, var, comp, node_limit=node_limit, prefer=prefer)
+            ok = False
+            if r is not None:
+                if _components8(r) > 1:
+                    keep = _seed_component(r, sy + seed.shape[0] // 2, sx + seed.shape[1] // 2)
+                    r = np.where(keep, r, 0)
+                gain = int(((r != 0) & comp).sum() - ((cur != 0) & comp).sum())
+                if gain > 0 and not r13.min_violations(r) and not (r13.pairs(r) - taught_pairs()):
+                    cur = r
+                    ok = True
+            if ok:
+                R = 4
+            else:
+                R += 4
+                if R > 120:
+                    stops.append(dict(component=i, reason="no taught continuation", uncovered=int(unc.sum())))
+                    break
+        out[cur != 0] = cur[cur != 0]
+    covered = int(((out != 0) & target).sum())
+    short = _shortfalls(target, out)
+    for s_ in short:
+        s_["why"] = _why_stopped(target, out, s_["bbox"])
+    st = dict(target_cells=int(target.sum()), covered=covered, hidden=int(target.sum()) - covered,
+              components=_components8(out), stray=int(((out != 0) & ~target).sum()), seeds=seeds, stops=stops,
+              short_of_edge=short)
+    return dict(l1=out, formations=[], patches=[], stats=st, dropped=[])
+
+
+def _seed_component(r: np.ndarray, y: int, x: int) -> np.ndarray:
+    from collections import deque
+    occ = r != 0
+    keep = np.zeros(occ.shape, bool)
+    if not occ[y, x]:
+        return occ
+    q = deque([(y, x)])
+    keep[y, x] = True
+    H, W = occ.shape
+    while q:
+        a, b = q.popleft()
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                p, e = a + dy, b + dx
+                if 0 <= p < H and 0 <= e < W and occ[p, e] and not keep[p, e]:
+                    keep[p, e] = True
+                    q.append((p, e))
+    return keep
+
+
+
+def _shortfalls(target: np.ndarray, out: np.ndarray, min_cells: int = 4) -> list:
+    """Connected regions of the mask that the grown mountain did not reach (>= min_cells), largest first."""
+    from collections import deque
+    unc = target & (out == 0)
+    seen = np.zeros(unc.shape, bool)
+    H, W = unc.shape
+    res = []
+    for y0, x0 in zip(*np.nonzero(unc)):
+        if seen[y0, x0]:
+            continue
+        seen[y0, x0] = True
+        q = deque([(int(y0), int(x0))])
+        cells = []
+        while q:
+            a, b = q.popleft()
+            cells.append((a, b))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    p, e = a + dy, b + dx
+                    if 0 <= p < H and 0 <= e < W and unc[p, e] and not seen[p, e]:
+                        seen[p, e] = True
+                        q.append((p, e))
+        if len(cells) >= min_cells:
+            ys = [c[0] for c in cells]
+            xs = [c[1] for c in cells]
+            res.append(dict(cells=len(cells), bbox=[min(ys), min(xs), max(ys), max(xs)]))
+    return sorted(res, key=lambda d: -d["cells"])
+
+
+def _why_stopped(target: np.ndarray, out: np.ndarray, bbox: list) -> str:
+    """Look at the painted rim that faces an uncovered mask region, side by side (N/S/E/W). For each painted rim pair
+    (two adjacent painted cells along the rim) list whether any taught 2x2 window continues it outward into the
+    uncovered region with a mountain tile. If none does, that rim is closed in his pieces: extending it would need an
+    untaught pairing."""
+    ws = window_set()
+    H, W = out.shape
+    y0, x0, y1, x1 = bbox
+    unc = np.zeros(out.shape, bool)
+    unc[y0:y1 + 1, x0:x1 + 1] = target[y0:y1 + 1, x0:x1 + 1] & (out[y0:y1 + 1, x0:x1 + 1] == 0)
+
+    def cont(kind, pair):
+        if kind == "S":
+            return {(w[2], w[3]) for w in ws if (w[0], w[1]) == pair} - {(0, 0)}
+        if kind == "N":
+            return {(w[0], w[1]) for w in ws if (w[2], w[3]) == pair} - {(0, 0)}
+        if kind == "E":
+            return {(w[1], w[3]) for w in ws if (w[0], w[2]) == pair} - {(0, 0)}
+        return {(w[0], w[2]) for w in ws if (w[1], w[3]) == pair} - {(0, 0)}
+
+    # side = where the uncovered region lies relative to the painted rim
+    sides = {"S": (-1, 0), "N": (1, 0), "E": (0, -1), "W": (0, 1)}
+    notes = []
+    for side, (dy, dx) in sides.items():
+        pairs = {}
+        for y, x in zip(*np.nonzero(unc)):
+            p, e = y + dy, x + dx
+            if not (0 <= p < H and 0 <= e < W and out[p, e]):
+                continue
+            if side in ("S", "N"):
+                cands = [((p, e - 1), (p, e)), ((p, e), (p, e + 1))]
+            else:
+                cands = [((p - 1, e), (p, e)), ((p, e), (p + 1, e))]
+            for (ay, ax), (by, bx) in cands:
+                if 0 <= ay < H and 0 <= ax < W and 0 <= by < H and 0 <= bx < W and out[ay, ax] and out[by, bx]:
+                    pair = (int(out[ay, ax]), int(out[by, bx]))
+                    pairs[pair] = pairs.get(pair, 0) + 1
+        if not pairs:
+            continue
+        closed = sorted(pr for pr in pairs if not cont(side, pr))
+        open_ = sorted(pr for pr in pairs if cont(side, pr))
+        where = {"S": "uncovered region lies south of the painted rim", "N": "uncovered region lies north of the painted rim",
+                 "E": "uncovered region lies east of the painted rim", "W": "uncovered region lies west of the painted rim"}[side]
+        txt = where + ": rim pairs " + str(sorted(pairs))
+        if closed:
+            txt += "; closed (taught windows continue them only to ground): " + str(closed)
+        if open_:
+            txt += "; some taught outward continuation exists for: " + str(open_)
+        notes.append(txt)
+    return " | ".join(notes) if notes else "no painted rim directly borders this region"
+
 def restamp(res: dict, shape) -> np.ndarray:
     g = grow.restamp(res["formations"], shape)
     for p in res["patches"]:
