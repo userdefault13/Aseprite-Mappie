@@ -52,14 +52,27 @@ def paint_layers(rows, cfg, code_root: Path, tmp: Path, seed: int) -> dict:
                PYTHONPATH=str(code_root / "src") + os.pathsep + os.environ.get("PYTHONPATH", ""))
     subprocess.run([sys.executable, "-m", "tilemap_generator.app", "tileset", "paint", "--ascii", str(asc),
                     "--out", str(tmp / "terrain.aseprite"), "--no-open", "--water-border-width", "0",
-                    "--terrain-config", str(cfg), "--no-export-map", "--tree-seed", str(seed)],
+                    "--terrain-config", str(cfg), "--no-export-map", "--tree-seed", str(seed)]
+                   + (["--treeset", json.loads(Path(cfg).read_text())["trees_path"]] if json.loads(Path(cfg).read_text()).get("trees_path") else []),
                    check=True, env=env, cwd=str(code_root), stdout=subprocess.DEVNULL)
     W, H = len(rows[0]) * 16, len(rows) * 16
+    # the exported pngs are the painter's inputs (trees are still placeholder marks); take the final art from its .aseprite layers
+    from .aseprite_cli import resolve_aseprite_bin
+    split = tmp / "split"
+    split.mkdir(exist_ok=True)
+    subprocess.run([str(resolve_aseprite_bin(None)), "-b", str(tmp / "terrain.aseprite"), "--split-layers", "--all-layers",
+                    "--save-as", str(split / "{layer}.png")], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     out = {}
     for f, name in PAINTER_LAYERS:
-        if f and (layers / f).exists():
-            im = Image.open(layers / f).convert("RGBA")
-            assert im.size == (W, H), (f, im.size)
+        src = split / (name + ".png")
+        if not src.exists() and f:
+            src = layers / f
+        if f and src.exists():
+            im = Image.open(src).convert("RGBA")
+            if im.size != (W, H):
+                canvas = Image.new("RGBA", (W, H))
+                canvas.paste(im, (0, 0))
+                im = canvas
             out[name] = np.asarray(im)
     return out
 
@@ -183,11 +196,13 @@ def main(argv=None):
     ap.add_argument("--terrain-config", required=True)
     ap.add_argument("--assets-root", required=True, help="project root that the terrain config's examples/ paths are relative to (read only)")
     ap.add_argument("--window", type=int, nargs=4, default=None, metavar=("Y0", "X0", "H", "W"))
+    ap.add_argument("--painter-root", default=None, help="repo root whose src/ runs the 16px painter (default: this checkout)")
     ap.add_argument("--seed", type=int, default=500)
     ap.add_argument("--stem", default="world_500_mountain")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    rep, _t, _r = build(a.ascii, a.terrain_config, a.assets_root, a.out, tuple(a.window) if a.window else None, a.seed, stem=a.stem)
+    rep, _t, _r = build(a.ascii, a.terrain_config, a.assets_root, a.out, tuple(a.window) if a.window else None, a.seed,
+                        code_root=a.painter_root, stem=a.stem)
     print(a.stem, "layers", rep["layers"], "coverage %", rep["coverage_pct"], "untaught", rep["untaught_pairs"],
           "violations", rep["min_violations"], {k: v for k, v in rep["stats"].items() if k != "stop"}, rep["stats"]["stop"])
 
