@@ -1,0 +1,609 @@
+"""Round 15: L1 formations join through Julius's taught L/U joins (mountain.aseprite, 2026-12-06 19:15).
+
+Julius: "okay in mountain i have a break down of L and U shapes for all 4 sides". His sheet has an assembled 4-lobe join
+formation (U notches on N/E/S/W, L corners between the lobes), a compact 4-lobe join and the exploded parts of both.
+
+Growth is round 14 first (main_l1_grow: every formation starts as the smallest formable mountain and climbs the taught
+ladder; formations do not touch). Then the join fill: a 16x16 window slides over the mask and every mask cell inside it is
+re-tiled so that every 2x2 window of tiles is one that occurs in his complete pieces (the round-14 ladder, rect bodies and
+the assembled 4-lobe L/U join formation, plus horizontal mirrors). Formation cells prefer their own tile, uncovered mask
+cells prefer mountain. A window is kept only if coverage grows, every adjacency pair is in the round-15 taught set
+(main_learned_r15_l1_LU_joins.json) and nothing falls below the smallest mountain. No pairing is invented.
+What is still uncovered is hidden (ground).
+"""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+
+from . import main_l1_grow as grow
+from . import main_r13 as r13
+
+JSON_NAME = "main_learned_r15_l1_LU_joins.json"
+JOIN_MIN_GAIN = 6
+SEAM_R = 2
+NODE_LIMIT = 4000
+_DIRS = {"H": (0, 1), "V": (1, 0), "D": (1, 1), "A": (1, -1)}
+
+
+@lru_cache(maxsize=1)
+def load_r15() -> dict:
+    d = json.loads(Path(__file__).with_name(JSON_NAME).read_text())
+    if d.get("auto_placement"):
+        raise ValueError(JSON_NAME + ": auto_placement must be false")
+    return d
+
+
+@lru_cache(maxsize=1)
+def taught_pairs() -> frozenset:
+    return frozenset(tuple(p) for p in load_r15()["pairs"])
+
+
+def is_taught(ids: np.ndarray) -> bool:
+    return not (r13.pairs(ids) - taught_pairs())
+
+
+@lru_cache(maxsize=1)
+def _tables():
+    """alphabet + per-direction allowed tables (dense bool, and python bitsets over the alphabet)."""
+    used = set()
+    for ids in templates().values():  # L1 tiles only: the tiles his taught L1 pieces actually use
+        used |= {int(v) for v in np.unique(ids)}
+    used.add(0)
+    T = {p for p in seam_pairs() if p[1] in used and p[2] in used}
+    alpha = sorted(used)
+    idx = {t: i for i, t in enumerate(alpha)}
+    M = max(alpha) + 1
+    dense = {}
+    fw, bw = {}, {}
+    for k in _DIRS:
+        m = np.zeros((M, M), bool)
+        m[0, 0] = True
+        f = [0] * len(alpha)
+        b = [0] * len(alpha)
+        f[idx[0]] |= 1 << idx[0]
+        b[idx[0]] |= 1 << idx[0]
+        for kk, a, c in T:
+            if kk == k:
+                m[a, c] = True
+                f[idx[a]] |= 1 << idx[c]
+                b[idx[c]] |= 1 << idx[a]
+        dense[k], fw[k], bw[k] = m, f, b
+    return alpha, idx, dense, fw, bw
+
+
+@lru_cache(maxsize=1)
+def templates() -> dict:
+    """name -> ids: the round-14 ladder pieces (smallest first), small rect bodies and his join formation."""
+    t = dict(grow.fixed_templates())
+    for ch in (5, 6, 7):
+        for cw in (5, 6, 7):
+            t["rect_%dx%d" % (2 * ch, 2 * cw)] = grow.rect_body(ch, cw, 0)
+    for name, ids in load_r15()["templates"].items():
+        t[name] = np.array(ids, np.int64)
+    return {k: v for k, v in sorted(t.items(), key=lambda kv: (int((kv[1] != 0).sum()), kv[0])) if is_taught(v)}
+
+
+@lru_cache(maxsize=1)
+def strict_pairs() -> frozenset:
+    """Seam pairs: only adjacencies that occur inside his complete taught pieces (ladder, rect bodies, the join formation,
+    the compact join's drawn cells) plus their horizontal mirror. A strict subset of taught_pairs()."""
+    s = set()
+    for ids in templates().values():
+        s |= r13.pairs(ids)
+    s |= {tuple(p) for p in load_r15()["new_pairs"]["compact_join"]}
+    s |= r13.mirror_pairs(s, r13.load_r13()["flip"])
+    return frozenset(s & taught_pairs())
+
+
+PLATEAU = (14, 15, 16, 17, 37, 38, 101)
+
+
+@lru_cache(maxsize=1)
+def seam_pairs() -> frozenset:
+    """Pairs a seam may use: every in-piece pair, plus every other taught pair except a plateau tile against bare ground
+    (those come from his edited maps where another layer covers the edge; in a seam they leave open plateau edges)."""
+    P = set(PLATEAU)
+    extra = {p for p in taught_pairs() if not (0 in p[1:] and (p[1] in P or p[2] in P))}
+    return frozenset(strict_pairs() | extra)
+
+
+def windows2(ids: np.ndarray) -> set:
+    """Every 2x2 window (zero padded) of a piece, as (nw, ne, sw, se), all-zero excluded."""
+    g = np.pad(np.asarray(ids, np.int64), 1)
+    a, b, c, d = g[:-1, :-1], g[:-1, 1:], g[1:, :-1], g[1:, 1:]
+    k = np.stack([a, b, c, d], -1).reshape(-1, 4)
+    k = k[(k != 0).any(1)]
+    return {tuple(int(v) for v in r) for r in np.unique(k, axis=0)}
+
+
+_EXTRA_W2: set = set()
+
+
+def window_set() -> set:
+    """2x2 windows a seam may form: those inside his complete pieces (ladder, rect bodies, the join formation, the drawn
+    cells of the compact join) and their horizontal mirrors, plus the pieces already placed in this run."""
+    return _base_windows() | _EXTRA_W2
+
+
+@lru_cache(maxsize=1)
+def _base_windows() -> frozenset:
+    w = set()
+    fl = r13.load_r13()["flip"]
+    pieces = list(templates().values())
+    for ch in range(5, 11):
+        for cw in range(5, 11):
+            for v in range(4):
+                pieces.append(grow.rect_body(ch, cw, v))
+    for ids in pieces:
+        w |= windows2(ids)
+        try:
+            m = r13._mirror(ids)
+            if is_taught(m):
+                w |= windows2(m)
+        except Exception:
+            pass
+    return frozenset(w)
+
+
+def bad_windows(g: np.ndarray, y0, y1, x0, x1) -> np.ndarray:
+    """Mask (same window, no padding) of cells in a 2x2 window outside window_set()."""
+    W2 = window_set()
+    sy0, sy1, sx0, sx1 = max(0, y0 - 1), min(g.shape[0], y1 + 1), max(0, x0 - 1), min(g.shape[1], x1 + 1)
+    G = np.zeros((y1 - y0 + 2, x1 - x0 + 2), np.int64)
+    G[sy0 - y0 + 1:sy1 - y0 + 1, sx0 - x0 + 1:sx1 - x0 + 1] = g[sy0:sy1, sx0:sx1]
+    out = np.zeros(G.shape, bool)
+    for yy in range(G.shape[0] - 1):
+        for xx in range(G.shape[1] - 1):
+            k = (int(G[yy, xx]), int(G[yy, xx + 1]), int(G[yy + 1, xx]), int(G[yy + 1, xx + 1]))
+            if any(k) and k not in W2:
+                out[yy:yy + 2, xx:xx + 2] = True
+    return out[1:-1, 1:-1]
+
+
+def bad_cells(g: np.ndarray, y0=0, y1=None, x0=0, x1=None) -> np.ndarray:
+    """Cells of g[y0:y1, x0:x1] (zero padded) that take part in an untaught pair; returns a mask the size of the window+2."""
+    _, _, dense, _, _ = _tables()
+    y1 = g.shape[0] if y1 is None else y1
+    x1 = g.shape[1] if x1 is None else x1
+    G = np.zeros((y1 - y0 + 2, x1 - x0 + 2), np.int64)
+    sy0, sy1, sx0, sx1 = max(0, y0 - 1), min(g.shape[0], y1 + 1), max(0, x0 - 1), min(g.shape[1], x1 + 1)
+    G[sy0 - y0 + 1:sy1 - y0 + 1, sx0 - x0 + 1:sx1 - x0 + 1] = g[sy0:sy1, sx0:sx1]
+    H, W = G.shape
+    out = np.zeros((H, W), bool)
+    M = dense["H"].shape[0]
+    for k, (dy, dx) in _DIRS.items():
+        xs0, xs1 = max(0, -dx), W - max(0, dx)
+        a = G[0:H - dy, xs0:xs1]
+        b = G[dy:H, xs0 + dx:xs1 + dx]
+        okv = np.zeros(a.shape, bool)
+        inr = (a < M) & (b < M)
+        okv[inr] = dense[k][a[inr], b[inr]]
+        okv &= ~((a >= M) | (b >= M))
+        bad = ~okv
+        out[0:H - dy, xs0:xs1] |= bad
+        out[dy:H, xs0 + dx:xs1 + dx] |= bad
+    return out
+
+
+def solve_seam(g: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = NODE_LIMIT):
+    """Assign g at var cells (allow = may be non-zero) so every pair touching them is taught. Fixed cells keep their value.
+    Returns the solved copy or None. Exact search (arc consistency + MRV backtracking, preferred value = current)."""
+    alpha, idx, _, fw, bw = _tables()
+    N = len(alpha)
+    H, W = g.shape
+    Z = 1 << idx[0]
+    ALL = (1 << N) - 1
+    cells = [tuple(c) for c in np.argwhere(var)]
+    vset = set(cells)
+    dom = {}
+    nbrs = []
+    for k, (dy, dx) in _DIRS.items():
+        nbrs.append((dy, dx, fw[k], bw[k]))
+
+    def sup(d, tbl):
+        m = 0
+        x = d
+        while x:
+            lb = x & -x
+            m |= tbl[lb.bit_length() - 1]
+            x ^= lb
+        return m
+
+    def val(y, x):
+        if (y, x) in vset:
+            return dom[(y, x)]
+        if 0 <= y < H and 0 <= x < W:
+            v = int(g[y, x])
+            return (1 << idx[v]) if v in idx else 0
+        return Z
+
+    for (y, x) in cells:
+        dom[(y, x)] = ALL if allow[y, x] else Z
+    for (y, x) in cells:  # fixed neighbours prune
+        d = dom[(y, x)]
+        for dy, dx, f, b in nbrs:
+            for sy, sx, tb in ((y - dy, x - dx, f), (y + dy, x + dx, b)):
+                if (sy, sx) not in vset:
+                    d &= sup(val(sy, sx), tb)
+        if not d:
+            return None
+        dom[(y, x)] = d
+
+    def propagate(stack):
+        while stack:
+            y, x = stack.pop()
+            d0 = dom[(y, x)]
+            for dy, dx, f, b in nbrs:
+                for ny, nx, tb in ((y + dy, x + dx, f), (y - dy, x - dx, b)):
+                    if (ny, nx) in vset:
+                        nd = dom[(ny, nx)] & sup(d0, tb)
+                        if nd != dom[(ny, nx)]:
+                            if not nd:
+                                return False
+                            dom[(ny, nx)] = nd
+                            stack.append((ny, nx))
+        return True
+
+    if not propagate(list(cells)):
+        return None
+    pref = {c: int(g[c]) for c in cells}
+    nodes = [0]
+
+    def order(c, d):
+        opts = [i for i in range(N) if d >> i & 1]
+        p = idx.get(pref[c])
+        opts.sort(key=lambda i: (i != p, alpha[i] == 0, i))
+        return opts
+
+    W2 = window_set()
+    cur = {}
+    cells.sort()
+
+    def known(y, x):
+        if (y, x) in vset:
+            return cur.get((y, x))
+        if 0 <= y < H and 0 <= x < W:
+            return int(g[y, x])
+        return 0
+
+    def win_ok(y, x):
+        for wy, wx in ((y - 1, x - 1), (y - 1, x), (y, x - 1), (y, x)):
+            k = (known(wy, wx), known(wy, wx + 1), known(wy + 1, wx), known(wy + 1, wx + 1))
+            if None in k:
+                continue
+            if any(k) and k not in W2:
+                return False
+        return True
+
+    def dfs(i):
+        nodes[0] += 1
+        if nodes[0] > node_limit:
+            return False
+        if i == len(cells):
+            return True
+        c = cells[i]
+        for v in order(c, dom[c]):
+            saved = dict(dom)
+            dom[c] = 1 << v
+            cur[c] = alpha[v]
+            if win_ok(*c) and propagate([c]) and dfs(i + 1):
+                return True
+            dom.clear()
+            dom.update(saved)
+            cur.pop(c, None)
+        return False
+
+    if not dfs(0):
+        return None
+    out = g.copy()
+    for c in cells:
+        out[c] = cur[c]
+    return out
+
+
+def _corr(m: np.ndarray, ids: np.ndarray) -> np.ndarray:
+    H, W = m.shape
+    h, w = ids.shape
+    out = np.zeros((H - h + 1, W - w + 1), np.int32)
+    for dy, dx in zip(*np.nonzero(ids)):
+        out += m[dy:dy + H - h + 1, dx:dx + W - w + 1]
+    return out
+
+
+def try_join(l1: np.ndarray, target: np.ndarray, ids: np.ndarray, y: int, x: int):
+    """Union of l1 and the piece at (y, x) (piece fills empty cells only), seam re-solved. Returns (new_l1, seam) or None."""
+    h, w = ids.shape
+    g = l1.copy()
+    win = g[y:y + h, x:x + w]
+    put = (ids != 0) & (win == 0)
+    win[put] = ids[put]
+    y0, y1, x0, x1 = max(0, y - 1), min(g.shape[0], y + h + 1), max(0, x - 1), min(g.shape[1], x + w + 1)
+    bad = bad_cells(g, y0, y1, x0, x1)[1:-1, 1:-1] | bad_windows(g, y0, y1, x0, x1)
+    if not bad.any():
+        return g, []
+    full = np.zeros(g.shape, bool)
+    full[y0:y1, x0:x1] = bad
+    var = full.copy()
+    for _ in range(SEAM_R):
+        var = grow._dilate1(var)
+    var &= target | (g != 0)
+    sol = solve_seam(g, var, target)
+    if sol is None:
+        return None
+    sy0, sy1 = max(0, y0 - SEAM_R - 1), min(g.shape[0], y1 + SEAM_R + 1)
+    sx0, sx1 = max(0, x0 - SEAM_R - 1), min(g.shape[1], x1 + SEAM_R + 1)
+    if bad_cells(sol, sy0, sy1, sx0, sx1).any() or bad_windows(sol, sy0, sy1, sx0, sx1).any():
+        return None
+    seam = [(int(a), int(b), int(sol[a, b])) for a, b in np.argwhere(var)]
+    return sol, seam
+
+
+def join_pass(l1: np.ndarray, target: np.ndarray, min_gain: int = JOIN_MIN_GAIN, max_joins: int = 100000, tries_per_round: int = 60):
+    l1 = l1.copy()
+    tpl = templates()
+    joins = []
+    failed = set()
+    while len(joins) < max_joins:
+        unc = (target & (l1 == 0)).astype(np.int32)
+        if unc.sum() < min_gain:
+            break
+        near = grow._dilate1(l1 != 0).astype(np.int32)
+        cands = []
+        for name, ids in tpl.items():
+            h, w = ids.shape
+            if h > target.shape[0] or w > target.shape[1]:
+                continue
+            fit = grow._fitmap(target, ids)
+            gain = _corr(unc, ids)
+            touch = _corr(near, ids)
+            ok = fit & (gain >= min_gain) & (touch > 0)
+            for yy, xx in zip(*np.nonzero(ok)):
+                cands.append((-int(gain[yy, xx]), int((ids != 0).sum()), name, int(yy), int(xx)))
+        if not cands:
+            break
+        cands.sort()
+        done = False
+        tried = 0
+        for ng, _n, name, yy, xx in cands:
+            if (name, yy, xx) in failed:
+                continue
+            tried += 1
+            if tried > tries_per_round:
+                break
+            r = try_join(l1, target, tpl[name], yy, xx)
+            if r is None:
+                failed.add((name, yy, xx))
+                continue
+            new, seam = r
+            gained = int((target & (new != 0)).sum() - (target & (l1 != 0)).sum())
+            if gained < min_gain or ((new != 0) & ~target).any():
+                failed.add((name, yy, xx))
+                continue
+            l1 = new
+            joins.append(dict(piece=name, y=yy, x=xx, gain=gained, seam=seam))
+            done = True
+            break
+        if not done:
+            break
+    return l1, joins
+
+
+def fill_pass(l1: np.ndarray, target: np.ndarray, win: int = 16, stride: int = 4, node_limit: int = 30000, passes: int = 2):
+    """Slide a win x win window over the mask; inside it, re-tile every mask cell with his 2x2 windows (formation cells
+    prefer their tile, uncovered mask cells prefer mountain). Keep a window only if coverage grows, every pair stays taught
+    and nothing drops below the smallest mountain. Returns (l1, patches) where patches replay the run exactly."""
+    out = l1.copy()
+    patches = []
+    H, W = target.shape
+    for _ in range(passes):
+        grew = False
+        for y in range(0, max(1, H - 4), stride):
+            for x in range(0, max(1, W - 4), stride):
+                box = np.zeros(target.shape, bool)
+                box[y:y + win, x:x + win] = True
+                if int((target & (out == 0) & box).sum()) < JOIN_MIN_GAIN:
+                    continue
+                pr = out.copy()
+                pr[target & (out == 0)] = -1
+                r = fill_region(out, box & target, target, node_limit=node_limit, prefer=pr)
+                if r is None or int((r != 0).sum()) <= int((out != 0).sum()):
+                    continue
+                if r13.min_violations(r) or (r13.pairs(r[max(0, y - 2):y + win + 2, max(0, x - 2):x + win + 2]) - taught_pairs()):
+                    continue
+                ch = np.argwhere(r != out)
+                patches.append(dict(y=y, x=x, cells=[(int(a), int(b), int(r[a, b])) for a, b in ch]))
+                out = r
+                grew = True
+        if not grew:
+            break
+    return out, patches
+
+
+def grow_mask(target: np.ndarray) -> dict:
+    """Round 14 growth from the smallest mountain, then the round-15 join fill (his L/U join windows)."""
+    base = grow.grow_mask(target)
+    _EXTRA_W2.clear()
+    for f in base["formations"]:
+        _EXTRA_W2.update(windows2(grow.spec_ids(tuple(f["spec"]))))
+    l1, patches = fill_pass(base["l1"], target)
+    dropped = r13.enforce_mins(l1)
+    comps, _ = r13.components(l1)
+    covered = int(((l1 != 0) & target).sum())
+    st = dict(base["stats"])
+    st.update(covered_r14=st["covered"], covered=covered, hidden=int(target.sum()) - covered, join_fills=len(patches),
+              formations_r14=st["formations"], formations=len(comps), mins_dropped=len(dropped),
+              stray=int(((l1 != 0) & ~target).sum()))
+    return dict(l1=l1, formations=base["formations"], patches=patches, stats=st, dropped=dropped)
+
+
+def restamp(res: dict, shape) -> np.ndarray:
+    g = grow.restamp(res["formations"], shape)
+    for p in res["patches"]:
+        for a, b, v in p["cells"]:
+            g[a, b] = v
+    return g
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Region fill: overlapping 2x2-window model learned from his complete pieces (every 2x2 window of the output must occur in
+# one of his pieces or its horizontal mirror). This is how the L/U joins, bends and notches of his join sheet are reused
+# on any mask outline without inventing a pairing.
+
+@lru_cache(maxsize=1)
+def _wmodel():
+    alpha, idx, _, _, _ = _tables()
+    Wl = sorted(window_set_static() | {(0, 0, 0, 0)})
+    Wa = np.array([[idx[v] for v in w] for w in Wl], np.int64)
+    freq = np.bincount(Wa.ravel(), minlength=len(alpha)).astype(np.float64)
+    return alpha, idx, Wa, freq
+
+
+def window_set_static() -> frozenset:
+    return _base_windows()
+
+
+def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None):
+    """Re-tile the var cells of l1 (allow = may be non-zero) so every 2x2 window is one of his. Cells outside var are fixed.
+    prefer: optional grid of preferred values (default l1). Returns the new grid or None."""
+    alpha, idx, Wa, freq = _wmodel()
+    N = len(alpha)
+    ys, xs = np.nonzero(var)
+    if not len(ys):
+        return l1.copy()
+    y0, y1, x0, x1 = max(0, ys.min() - 2), min(l1.shape[0], ys.max() + 3), max(0, xs.min() - 2), min(l1.shape[1], xs.max() + 3)
+    sub = l1[y0:y1, x0:x1]
+    V = var[y0:y1, x0:x1]
+    AL = allow[y0:y1, x0:x1]
+    PR = (l1 if prefer is None else prefer)[y0:y1, x0:x1]
+    h, w = sub.shape
+    D = np.zeros((h + 2, w + 2, N), bool)
+    D[:, :, idx[0]] = True                      # padding / outside = ground
+    for yy in range(h):
+        for xx in range(w):
+            if V[yy, xx]:
+                D[yy + 1, xx + 1, :] = AL[yy, xx]
+                D[yy + 1, xx + 1, idx[0]] = True
+            else:
+                v = int(sub[yy, xx])
+                D[yy + 1, xx + 1, :] = False
+                if v in idx:
+                    D[yy + 1, xx + 1, idx[v]] = True
+                else:
+                    return None
+    vcells = [(yy + 1, xx + 1) for yy, xx in zip(*np.nonzero(V))]
+    vset = set(vcells)
+    blocks = {(cy + dy, cx + dx) for cy, cx in vcells for dy in (-1, 0) for dx in (-1, 0)}
+
+    def prop(queue):
+        queue = list(queue)
+        inq = set(queue)
+        while queue:
+            by, bx = queue.pop()
+            inq.discard((by, bx))
+            c = ((by, bx), (by, bx + 1), (by + 1, bx), (by + 1, bx + 1))
+            m = D[c[0]][Wa[:, 0]] & D[c[1]][Wa[:, 1]] & D[c[2]][Wa[:, 2]] & D[c[3]][Wa[:, 3]]
+            if not m.any():
+                return False
+            for i, cc in enumerate(c):
+                if cc not in vset:
+                    continue
+                nd = np.zeros(N, bool)
+                nd[Wa[m, i]] = True
+                nd &= D[cc]
+                if not np.array_equal(nd, D[cc]):
+                    D[cc] = nd
+                    for dy in (-1, 0):
+                        for dx in (-1, 0):
+                            b = (cc[0] + dy, cc[1] + dx)
+                            if b in blocks and b not in inq:
+                                inq.add(b)
+                                queue.append(b)
+        return True
+
+    if not prop(blocks):
+        return None
+    stack = []
+    nodes = 0
+    while True:
+        best = None
+        for c in vcells:
+            n = int(D[c].sum())
+            if n > 1 and (best is None or n < best[0]):
+                best = (n, c)
+        if best is None:
+            break
+        c = best[1]
+        opts = list(np.nonzero(D[c])[0])
+        p = idx.get(int(PR[c[0] - 1, c[1] - 1]))
+        opts.sort(key=lambda i: (i != p, alpha[i] == 0, -freq[i], i))
+        placed = False
+        while opts and not placed:
+            nodes += 1
+            if nodes > node_limit:
+                return None
+            v = opts.pop(0)
+            snap = D.copy()
+            D[c] = False
+            D[c][v] = True
+            if prop([(c[0] + dy, c[1] + dx) for dy in (-1, 0) for dx in (-1, 0)]):
+                stack.append((snap, c, opts))
+                placed = True
+            else:
+                D[...] = snap
+        while not placed:
+            if not stack:
+                return None
+            snap, c, opts = stack.pop()
+            D[...] = snap
+            while opts and not placed:
+                nodes += 1
+                if nodes > node_limit:
+                    return None
+                v = opts.pop(0)
+                snap2 = D.copy()
+                D[c] = False
+                D[c][v] = True
+                if prop([(c[0] + dy, c[1] + dx) for dy in (-1, 0) for dx in (-1, 0)]):
+                    stack.append((snap2, c, opts))
+                    placed = True
+                else:
+                    D[...] = snap2
+    out = l1.copy()
+    for cy, cx in vcells:
+        out[y0 + cy - 1, x0 + cx - 1] = alpha[int(np.nonzero(D[cy, cx])[0][0])]
+    return out
+
+
+def small_map(cat, size=(220, 170)):
+    """Round-14 small map, plus a fourth row: his assembled L/U join formation and three test masks (L, U, T) grown with
+    joins. Returns (ground, l1, placed)."""
+    ground0, l10, placed = r13.small_map(cat)
+    W, H = size
+    l1 = np.zeros((H, W), np.int64)
+    l1[:l10.shape[0], :l10.shape[1]] = l10
+    ground = np.full((H, W), 102, np.int64)
+    y = max(p[1] + p[3] for p in placed) + 10
+    x = 8
+    clover = templates()["join_clover"]
+    r13.stamp(l1, clover, y, x)
+    placed = list(placed) + [("join_clover", y, x) + clover.shape]
+    x += clover.shape[1] + 8
+    masks = {}
+    m = np.zeros((40, 40), bool); m[2:38, 2:16] = True; m[24:38, 2:38] = True; masks["test_L"] = m
+    m = np.zeros((40, 44), bool); m[2:38, 2:16] = True; m[2:38, 28:42] = True; m[24:38, 2:42] = True; masks["test_U"] = m
+    m = np.zeros((40, 44), bool); m[2:16, 2:42] = True; m[2:38, 15:29] = True; masks["test_T"] = m
+    for name, m in masks.items():
+        res = grow_mask(m)
+        h, w = m.shape
+        if x + w > W - 2:
+            break
+        win = l1[y:y + h, x:x + w]
+        win[res["l1"] != 0] = res["l1"][res["l1"] != 0]
+        placed.append((name, y, x, h, w))
+        x += w + 6
+    return ground, l1, placed

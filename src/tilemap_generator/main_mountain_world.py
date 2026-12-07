@@ -155,7 +155,8 @@ def render(cat, terrain: dict, mountain: np.ndarray, max_px: int = 2048):
     return im
 
 
-def build(ascii_path, cfg_path, assets_root, out_dir, window=None, seed: int = 500, pad: int = 4, code_root=None, stem="world_500_mountain"):
+def build(ascii_path, cfg_path, assets_root, out_dir, window=None, seed: int = 500, pad: int = 4, code_root=None, stem="world_500_mountain",
+          joins: bool = False):
     """window = (y0, x0, h, w) in 16px cells of the ASCII (None = whole map)."""
     from . import main_parts as mp
     A = load_ascii(ascii_path)
@@ -175,7 +176,11 @@ def build(ascii_path, cfg_path, assets_root, out_dir, window=None, seed: int = 5
         imgs = paint_layers(rows, cfg, code_root, Path(td) / "paint", seed)
     terrain = quarter_cut(imgs, ((y0 - py0) * 16, (x0 - px0) * 16, h * 16, w * 16))
     target = np.kron(target16, np.ones((2, 2), np.int64)).astype(bool)
-    res = grow.grow_mask(target)
+    if joins:  # round 15: then join / extend through his L/U join windows (main_l1_join)
+        from . import main_l1_join as join
+        res = join.grow_mask(target)
+    else:
+        res = grow.grow_mask(target)
     cat = mp.build_catalog()
     r13.attach(cat)
     layers = write_world_ase(out_dir / (stem + ".aseprite"), cat, terrain, res["l1"])
@@ -183,7 +188,7 @@ def build(ascii_path, cfg_path, assets_root, out_dir, window=None, seed: int = 5
     np.savez_compressed(out_dir / (stem + "_mountain.npz"), mountain=res["l1"], target=target)
     rep = dict(ascii=str(ascii_path), window_16px=list(window), seed=seed, layers=layers, stats=res["stats"],
                coverage_pct=round(100.0 * res["stats"]["covered"] / max(1, res["stats"]["target_cells"]), 1),
-               untaught_pairs=len(r13.pairs(res["l1"]) - grow.taught_pairs()), min_violations=len(r13.min_violations(res["l1"])),
+               untaught_pairs=len(r13.pairs(res["l1"]) - (join.taught_pairs() if joins else grow.taught_pairs())), joins=bool(joins), patches=res.get("patches", []), min_violations=len(r13.min_violations(res["l1"])),
                formations=res["formations"])
     (out_dir / (stem + "_formations.json")).write_text(json.dumps(rep, indent=1, default=int))
     return rep, terrain, res
@@ -200,9 +205,10 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=500)
     ap.add_argument("--stem", default="world_500_mountain")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--joins", action="store_true", help="round 15: join/extend formations with his taught L/U join pieces")
     a = ap.parse_args(argv)
     rep, _t, _r = build(a.ascii, a.terrain_config, a.assets_root, a.out, tuple(a.window) if a.window else None, a.seed,
-                        code_root=a.painter_root, stem=a.stem)
+                        code_root=a.painter_root, stem=a.stem, joins=a.joins)
     print(a.stem, "layers", rep["layers"], "coverage %", rep["coverage_pct"], "untaught", rep["untaught_pairs"],
           "violations", rep["min_violations"], {k: v for k, v in rep["stats"].items() if k != "stop"}, rep["stats"]["stop"])
 

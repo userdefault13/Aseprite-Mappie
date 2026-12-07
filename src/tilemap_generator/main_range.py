@@ -271,6 +271,7 @@ def main(argv=None) -> None:
     ap.add_argument("--mountains", "--hills", dest="mountains", type=int, default=0,
                     help="drop N small mountains (his diamonds / diagonal rectangles / kits) on bare ground (--hills = old name)")
     ap.add_argument("--small-mountains", action="store_true", help="round 13 test map: every smallest-mountain template, mirrored and not (ground + L1 only)")
+    ap.add_argument("--joins", action="store_true", help="round 15: small map adds his L/U join formation and joined test masks")
     ap.add_argument("--terrain-root", default=None, help="repo root holding examples/ for the painter (default: this checkout)")
     a = ap.parse_args(argv)
     cat = mp.build_catalog()
@@ -279,6 +280,10 @@ def main(argv=None) -> None:
         out.mkdir(parents=True, exist_ok=True)
         ground, l1, placed = mr13.small_map(cat)
         stem = "small_mountains_l1_diagonals_mins"
+        if a.joins:
+            from . import main_l1_join as mj
+            ground, l1, placed = mj.small_map(cat)
+            stem = "small_mountains_l1_LU_joins"
         write_ase3(out / (stem + ".aseprite"), cat, ground, l1, None)
         render_png(cat, ground, l1, np.zeros_like(l1)).save(out / (stem + "_preview.png"))
         np.savez_compressed(out / (stem + "_layers.npz"), ground=ground, l1=l1)
