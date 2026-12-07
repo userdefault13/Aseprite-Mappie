@@ -23,9 +23,11 @@ import numpy as np
 from . import main_l1_grow as grow
 from . import main_r13 as r13
 
-JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross_joins.json", 17: "main_learned_r17_l1_plateau_fill.json"}
-VERSION = 17   # round 17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
+JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross_joins.json", 17: "main_learned_r17_l1_plateau_fill.json",
+         18: "main_learned_r18_l1_cross_to_rect.json"}
+VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
+WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
 
 
 VERSION_DEFAULT = VERSION
@@ -445,7 +447,7 @@ def grow_mask(target: np.ndarray) -> dict:
     _EXTRA_W2.clear()
     for f in base["formations"]:
         _EXTRA_W2.update(windows2(grow.spec_ids(tuple(f["spec"]))))
-    l1, patches = fill_pass(base["l1"], target, win=24 if VERSION >= 16 else 16, stride=6 if VERSION >= 16 else 4)
+    l1, patches = fill_pass(base["l1"], target, win=(24 if VERSION < 18 else WIN18) if VERSION >= 16 else 16, stride=6 if VERSION >= 16 else 4)
     dropped = r13.enforce_mins(l1)
     comps, _ = r13.components(l1)
     covered = int(((l1 != 0) & target).sum())
@@ -594,7 +596,7 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
     return out
 
 
-def small_map(cat, size=(280, 170)):
+def small_map(cat, size=(280, 196)):
     """Round-14 small map, plus a fourth row: his assembled L/U join formation and three test masks (L, U, T) grown with
     joins. Returns (ground, l1, placed)."""
     ground0, l10, placed = r13.small_map(cat)
@@ -631,4 +633,12 @@ def small_map(cat, size=(280, 170)):
         win[res["l1"] != 0] = res["l1"][res["l1"] != 0]
         placed.append((name, y, x, h, w))
         x += w + 6
+    if "cross_to_rect_56x56" in templates():  # round 18: his cross with all 4 arms joined to a rect (as drawn + mirror), row 5
+        y += 41 + 8
+        x = 8
+        for nm in ("cross_to_rect_56x56", "cross_to_rect_56x56_mirror"):
+            c = templates()[nm]
+            r13.stamp(l1, c, y, x)
+            placed.append((nm, y, x) + c.shape)
+            x += c.shape[1] + 8
     return ground, l1, placed

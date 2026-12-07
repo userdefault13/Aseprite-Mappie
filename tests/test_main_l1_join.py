@@ -23,7 +23,7 @@ def test_round16_cross_is_his_taught_and_mirror_symmetric():
     assert np.array_equal(r13._mirror(c), c) and j.is_taught(c)
     assert c[0, 8:12].tolist() == [1, 2, 3, 4] and c[23, 9:11].tolist() == [49, 60]
     assert all(j.is_taught(v) for v in t.values())
-    assert len(j.taught_pairs()) == 2841
+    assert len(j.taught_pairs()) == 2868
 
 
 def test_seam_solver_rebuilds_his_join():
@@ -56,7 +56,7 @@ def test_grow_mask_r15_never_worse_and_all_taught():
 
 
 def test_round17_plateau_fill_and_variants():
-    assert j.VERSION == 17 and j.load_r15()["version"] == 17
+    assert j.VERSION >= 17 and j.load_r15()["version"] == j.VERSION
     t = j.templates()
     P = {14, 15, 16, 17, 37, 38, 101}
     pf = j.load_r15()["plateau_fill"]
@@ -81,3 +81,25 @@ def test_round17_plateau_fill_and_variants():
                     out[ny, nx] = True
                     st.append((ny, nx))
         assert not (~pad & ~out).any(), name
+
+
+def test_round18_cross_to_rect_is_his_taught_and_filled_by_parity():
+    t = j.templates()
+    c, m = t["cross_to_rect_56x56"], t["cross_to_rect_56x56_mirror"]
+    assert j.VERSION == 18 and c.shape == (56, 56) and np.array_equal(r13._mirror(c), m)
+    assert j.is_taught(c) and j.is_taught(m)
+    d = j.load_r15()
+    assert len(d["new_pairs_r18"]["from_sample"]) == 16 and len(d["new_pairs_r18"]["mirror"]) == 11
+    # N rect top face and S rect foot as he drew them; interior = 15/16 checkerboard (15 where sheet y+x even)
+    assert c[0, 22:34].tolist() == [1, 2, 3, 2, 3, 2, 3, 2, 3, 2, 3, 4]
+    ys, xs = np.nonzero((c == 15) | (c == 16))
+    assert all(c[y, x] == (15 if (y + 104 + x + 52) % 2 == 0 else 16) for y, x in zip(ys, xs))
+
+
+def test_round18_small_map_has_cross_to_rect_row():
+    from tilemap_generator import main_parts as mp
+    ground, l1, placed = j.small_map(mp.build_catalog())
+    names = [p[0] for p in placed]
+    assert "cross_to_rect_56x56" in names and "cross_to_rect_56x56_mirror" in names
+    assert not (r13.pairs(l1) - j.taught_pairs()) and not r13.min_violations(l1)
+    assert int(np.nonzero(l1.any(1))[0].max()) < l1.shape[0]
