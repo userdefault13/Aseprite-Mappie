@@ -23,7 +23,17 @@ import numpy as np
 from . import main_l1_grow as grow
 from . import main_r13 as r13
 
-JSON_NAME = "main_learned_r15_l1_LU_joins.json"
+JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross_joins.json"}
+VERSION = 16   # round 16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
+JSON_NAME = JSONS[VERSION]
+
+
+def use_version(v: int) -> None:
+    """Switch the learned set (15 = L/U join sheet, 16 = + cross). Clears every cache."""
+    global VERSION, JSON_NAME
+    VERSION, JSON_NAME = int(v), JSONS[int(v)]
+    for f in (load_r15, taught_pairs, _tables, templates, strict_pairs, seam_pairs, _base_windows, _wmodel):
+        f.cache_clear()
 JOIN_MIN_GAIN = 6
 SEAM_R = 2
 NODE_LIMIT = 4000
@@ -95,7 +105,9 @@ def strict_pairs() -> frozenset:
     s = set()
     for ids in templates().values():
         s |= r13.pairs(ids)
-    s |= {tuple(p) for p in load_r15()["new_pairs"]["compact_join"]}
+    np_ = load_r15()["new_pairs"]
+    if isinstance(np_, dict):
+        s |= {tuple(p) for p in np_.get("compact_join", [])}
     s |= r13.mirror_pairs(s, r13.load_r13()["flip"])
     return frozenset(s & taught_pairs())
 
@@ -430,7 +442,7 @@ def grow_mask(target: np.ndarray) -> dict:
     _EXTRA_W2.clear()
     for f in base["formations"]:
         _EXTRA_W2.update(windows2(grow.spec_ids(tuple(f["spec"]))))
-    l1, patches = fill_pass(base["l1"], target)
+    l1, patches = fill_pass(base["l1"], target, win=24 if VERSION >= 16 else 16, stride=6 if VERSION >= 16 else 4)
     dropped = r13.enforce_mins(l1)
     comps, _ = r13.components(l1)
     covered = int(((l1 != 0) & target).sum())
@@ -579,7 +591,7 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
     return out
 
 
-def small_map(cat, size=(220, 170)):
+def small_map(cat, size=(250, 170)):
     """Round-14 small map, plus a fourth row: his assembled L/U join formation and three test masks (L, U, T) grown with
     joins. Returns (ground, l1, placed)."""
     ground0, l10, placed = r13.small_map(cat)
@@ -593,6 +605,11 @@ def small_map(cat, size=(220, 170)):
     r13.stamp(l1, clover, y, x)
     placed = list(placed) + [("join_clover", y, x) + clover.shape]
     x += clover.shape[1] + 8
+    if "cross_24x20" in templates():  # round 16: his N-S / W-E cross
+        cr = templates()["cross_24x20"]
+        r13.stamp(l1, cr, y, x)
+        placed.append(("cross_24x20", y, x) + cr.shape)
+        x += cr.shape[1] + 8
     masks = {}
     m = np.zeros((40, 40), bool); m[2:38, 2:16] = True; m[24:38, 2:38] = True; masks["test_L"] = m
     m = np.zeros((40, 44), bool); m[2:38, 2:16] = True; m[2:38, 28:42] = True; m[24:38, 2:42] = True; masks["test_U"] = m

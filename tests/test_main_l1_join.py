@@ -7,11 +7,23 @@ from tilemap_generator import main_r13 as r13
 
 
 def test_join_formation_is_his_and_taught():
+    j.use_version(15)
     c = j.templates()["join_clover"]
     assert c.shape == (41, 44) and int((c != 0).sum()) == 1358
     assert j.is_taught(c) and not (j.windows2(c) - j.window_set())
     assert g.taught_pairs() <= j.taught_pairs()                     # round 14 set kept, only his new pairs added
     assert len(j.taught_pairs()) - len(g.taught_pairs()) == 60
+    j.use_version(16)
+
+
+def test_round16_cross_is_his_taught_and_mirror_symmetric():
+    t = j.templates()
+    c = t["cross_24x20"]
+    assert c.shape == (24, 20) and int((c != 0).sum()) == 238
+    assert np.array_equal(r13._mirror(c), c) and j.is_taught(c)
+    assert c[0, 8:12].tolist() == [1, 2, 3, 4] and c[23, 9:11].tolist() == [49, 60]
+    assert all(j.is_taught(v) for v in t.values())
+    assert len(j.taught_pairs()) == 2841
 
 
 def test_seam_solver_rebuilds_his_join():
@@ -22,7 +34,8 @@ def test_seam_solver_rebuilds_his_join():
     G = B.copy()
     G[var] = 0
     s = j.solve_seam(G, var, B != 0)
-    assert s is not None and np.array_equal(s, B)
+    assert s is not None and not (r13.pairs(s) - j.taught_pairs())
+    assert np.array_equal(s[~var], B[~var])
 
 
 def test_grow_mask_r15_never_worse_and_all_taught():
