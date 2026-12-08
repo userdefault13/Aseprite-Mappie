@@ -25,7 +25,8 @@ from . import main_r13 as r13
 
 JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross_joins.json", 17: "main_learned_r17_l1_plateau_fill.json",
          18: "main_learned_r18_l1_cross_to_rect.json",
-         20: "main_learned_r20_l1_world100_edit.json"}
+         20: "main_learned_r20_l1_world100_edit.json",
+         21: "main_learned_r21_l1_plateau_open.json"}
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -126,7 +127,10 @@ def seam_pairs() -> frozenset:
     """Pairs a seam may use: every in-piece pair, plus every other taught pair except a plateau tile against bare ground
     (those come from his edited maps where another layer covers the edge; in a seam they leave open plateau edges)."""
     P = set(PLATEAU)
-    extra = {p for p in taught_pairs() if not (0 in p[1:] and (p[1] in P or p[2] in P))}
+    if VERSION >= 21:  # round 21: Julius allows plateau fill to touch grass with no rim
+        extra = set(taught_pairs())
+    else:
+        extra = {p for p in taught_pairs() if not (0 in p[1:] and (p[1] in P or p[2] in P))}
     return frozenset(strict_pairs() | extra)
 
 
@@ -558,6 +562,140 @@ def grow_from_center(target: np.ndarray, node_limit: int = 300000) -> dict:
     return dict(l1=out, formations=[], patches=[], stats=st, dropped=[])
 
 
+def _expand_seed(comp: np.ndarray, seed: np.ndarray, sy: int, sx: int, blocked: np.ndarray, node_limit: int,
+                stop_R: int = 120) -> np.ndarray:
+    """Expand ONE formation stamped at (sy, sx) outward inside `comp`, never entering `blocked` (other pieces plus a
+    one-cell gap). Only the piece holding the seed is kept. Returns the grid of this piece alone."""
+    H, W = comp.shape
+    allowed = comp & ~blocked
+    cur = np.zeros((H, W), np.int64)
+    r13.stamp(cur, seed, sy, sx)
+    R = 4
+    fails = 0
+    while True:
+        unc = allowed & (cur == 0)
+        if not unc.any():
+            break
+        near_unc = unc.copy()
+        for _ in range(3):
+            near_unc = grow._dilate1(near_unc)
+        band = cur != 0
+        for _ in range(R):
+            band = grow._dilate1(band)
+        var = allowed & band & ((cur == 0) | near_unc)
+        prefer = np.where(cur != 0, cur, -1)
+        r = fill_region(cur, var, allowed, node_limit=node_limit, prefer=prefer, mask=comp)
+        ok = False
+        if r is not None:
+            if _components8(r) > 1:
+                keep = _seed_component(r, sy + seed.shape[0] // 2, sx + seed.shape[1] // 2)
+                r = np.where(keep, r, 0)
+            gain = int(((r != 0) & allowed).sum() - ((cur != 0) & allowed).sum())
+            if gain > 0 and not r13.min_violations(r) and not (r13.pairs(r) - taught_pairs()):
+                cur = r
+                ok = True
+        if ok:
+            R = 4
+        else:
+            R += 4
+            if R > stop_R:
+                break
+    return cur
+
+
+def _label_components(m: np.ndarray) -> list:
+    from collections import deque
+    m = np.asarray(m, bool)
+    seen = np.zeros(m.shape, bool)
+    H, W = m.shape
+    out = []
+    for y0, x0 in zip(*np.nonzero(m)):
+        if seen[y0, x0]:
+            continue
+        seen[y0, x0] = True
+        q = deque([(int(y0), int(x0))])
+        cells = []
+        while q:
+            a, b = q.popleft()
+            cells.append((a, b))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    p, e = a + dy, b + dx
+                    if 0 <= p < H and 0 <= e < W and m[p, e] and not seen[p, e]:
+                        seen[p, e] = True
+                        q.append((p, e))
+        mk = np.zeros(m.shape, bool)
+        for a, b in cells:
+            mk[a, b] = True
+        out.append(mk)
+    return sorted(out, key=lambda k: -int(k.sum()))
+
+
+def grow_multi(target: np.ndarray, node_limit: int = 20000, max_pieces: int = 12) -> dict:
+    """Round 21 (Julius): separate mountains inside one mask area are fine. Grow-from-center first (one smallest
+    mountain at the mask component's centre of mass, expanded outward). Then, while an uncovered region of the mask can
+    still hold the smallest mountain, seed another smallest mountain at that region's own centre of mass and expand it.
+    Pieces keep >= 1 empty cell between them, so they stay separate. Nothing is hardcoded from his layout."""
+    target = np.asarray(target, bool)
+    H, W = target.shape
+    from .main_world import _label
+    lab, n = _label(target, True)
+    out = np.zeros((H, W), np.int64)
+    seeds = []
+    seed = grow.fixed_templates()[grow.SMALLEST]
+    sh, sw = seed.shape
+
+    def place(region, blocked):
+        free = region & ~blocked
+        ys, xs = np.nonzero(free)
+        if not len(ys):
+            return None
+        cy, cx = ys.mean(), xs.mean()
+        best = None
+        for y in range(int(cy) - 14, int(cy) + 15):
+            for x in range(int(cx) - 14, int(cx) + 15):
+                if y < 0 or x < 0 or y + sh > H or x + sw > W:
+                    continue
+                if grow._fits(free, seed, y, x):
+                    d = (y + sh / 2 - cy) ** 2 + (x + sw / 2 - cx) ** 2
+                    if best is None or d < best[0]:
+                        best = (d, y, x)
+        return None if best is None else (best[1], best[2], [round(float(cy), 2), round(float(cx), 2)])
+
+    for i in range(1, n + 1):
+        comp = lab == i
+        pieces = 0
+        while pieces < max_pieces:
+            occ = out != 0
+            blocked = grow._dilate1(occ) & ~occ if pieces else np.zeros((H, W), bool)
+            blocked = blocked | occ
+            if pieces == 0:
+                cand = place(comp, blocked)
+            else:
+                cand = None
+                for reg in _label_components(comp & ~blocked):
+                    cand = place(reg, blocked)
+                    if cand is not None:
+                        break
+            if cand is None:
+                break
+            sy, sx, com = cand
+            piece = _expand_seed(comp, seed, sy, sx, blocked, node_limit, stop_R=(120 if pieces == 0 else 24))
+            if r13.min_violations(piece) or (r13.pairs(piece) - taught_pairs()):
+                break
+            out[piece != 0] = piece[piece != 0]
+            pieces += 1
+            seeds.append(dict(component=i, piece=pieces, y=int(sy), x=int(sx), com=com,
+                              cells=int((piece != 0).sum())))
+    covered = int(((out != 0) & target).sum())
+    short = _shortfalls(target, out)
+    for s_ in short:
+        s_["why"] = _why_stopped(target, out, s_["bbox"])
+    st = dict(target_cells=int(target.sum()), covered=covered, hidden=int(target.sum()) - covered,
+              components=_components8(out), stray=int(((out != 0) & ~target).sum()), seeds=seeds, short_of_edge=short)
+    return dict(l1=out, formations=[], patches=[], stats=st, dropped=[])
+
+
 def _seed_component(r: np.ndarray, y: int, x: int) -> np.ndarray:
     from collections import deque
     occ = r != 0
@@ -685,9 +823,15 @@ def window_set_static() -> frozenset:
     return _base_windows()
 
 
-def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None):
+_FILL = (15, 16, 37, 38)
+
+
+def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None, mask=None):
     """Re-tile the var cells of l1 (allow = may be non-zero) so every 2x2 window is one of his. Cells outside var are fixed.
-    prefer: optional grid of preferred values (default l1). Returns the new grid or None."""
+    prefer: optional grid of preferred values (default l1).
+    mask: round 21 only (VERSION >= 21): the real mask; a plateau-fill tile (15/16/37/38) may not sit 4-adjacent to a cell
+    outside the mask (grass outside the mountain area). Plateau against grass inside the mask stays allowed.
+    Returns the new grid or None."""
     alpha, idx, Wa, freq = _wmodel()
     N = len(alpha)
     ys, xs = np.nonzero(var)
@@ -713,6 +857,16 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
                     D[yy + 1, xx + 1, idx[v]] = True
                 else:
                     return None
+    if VERSION >= 21 and mask is not None:
+        pm = np.pad(np.asarray(mask, bool), 1)[y0:y1 + 2, x0:x1 + 2]   # (h+2, w+2) padded like D; outside the grid = outside the mask
+        inner = pm[1:-1, 1:-1]
+        outn = ~(pm[:-2, 1:-1] & pm[2:, 1:-1] & pm[1:-1, :-2] & pm[1:-1, 2:]) | ~inner
+        for yy in range(h):
+            for xx in range(w):
+                if V[yy, xx] and outn[yy, xx]:
+                    for t in _FILL:
+                        if t in idx:
+                            D[yy + 1, xx + 1, idx[t]] = False
     vcells = [(yy + 1, xx + 1) for yy, xx in zip(*np.nonzero(V))]
     vset = set(vcells)
     blocks = {(cy + dy, cx + dx) for cy, cx in vcells for dy in (-1, 0) for dx in (-1, 0)}
