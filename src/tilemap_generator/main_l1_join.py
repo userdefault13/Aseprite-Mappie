@@ -36,7 +36,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          28: "main_learned_r25_l1_filled_example.json",
          29: "main_learned_r25_l1_filled_example.json",
          30: "main_learned_r25_l1_filled_example.json",
-         31: "main_learned_r31_l1_handbuild.json"}   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         31: "main_learned_r31_l1_handbuild.json",
+         32: "main_learned_r32_l1_handbuild_east.json"}   # round 32: + windows from his v3 hand build with the east growth (a730f173)   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -1466,6 +1467,9 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
     if VERSION >= 26:
         time_budget = max(time_budget, 235.0)
     deadline = time.time() + time_budget
+    own32 = VERSION if VERSION >= 32 else None   # round 32: whole-window phases run on the v31 set (crop-only); the new windows are used only by the box build
+    if own32 is not None:
+        use_version(31)
     out = np.zeros((H, W), np.int64)
     frozen = np.zeros((H, W), bool)
     placed = []
@@ -1577,6 +1581,8 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
         out, v24 = _post24(out, target, placed, stamps, deadline, keep_bay=VERSION < 25)
         v24['sub_stamps_placed'] = len(subs_placed)
         v24['holes_added_to_mask'] = holes_added
+        if own32 is not None:
+            use_version(own32)
         if VERSION >= 29 and not exact26:
             import os
             bx = os.environ.get("MAPPIE_R27_BOX")
