@@ -34,7 +34,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          26: "main_learned_r25_l1_filled_example.json",
          27: "main_learned_r25_l1_filled_example.json",
          28: "main_learned_r25_l1_filled_example.json",
-         29: "main_learned_r25_l1_filled_example.json"}   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         29: "main_learned_r25_l1_filled_example.json",
+         30: "main_learned_r25_l1_filled_example.json"}   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -1395,6 +1396,63 @@ def _build29(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline
     return out, info, target
 
 
+def _join30(out: np.ndarray, target: np.ndarray, g2: np.ndarray, path: np.ndarray, deadline, node_limit: int, jbox=(85, 100, 0, 15)) -> tuple:
+    """Round 30 (Julius, dashed box on the r29 crop): the south peninsula should have continued north to connect with the original mountain.
+    Inside the box only: the island above and the peninsula below are re-tiled together with the taught windows (the island's V tip and the
+    peninsula's top cap are opened into one straight N/S ridge with straight 23/29 faces and a continuous 15/16 plateau, rims rejoined,
+    peninsula tip kept at the south end). A corridor of cells is forced to be mountain; loose bits the solver leaves are dropped; accepted
+    only if the two pieces became one, 0 untaught pairs/windows, 0 min violations, nothing new on path/outside the allowed cells."""
+    H, W = out.shape
+    y0, y1, x0, x1 = jbox
+    box = np.zeros((H, W), bool)
+    box[y0:y1, x0:x1] = True
+    info = dict(r30_joined=False, r30_tries=0)
+    avail = ((target | g2) & ~path) & box
+    occ = out != 0
+    comps = _label_components(occ)
+    inbox = [c for c in comps if (c & box).any()]
+    # island = the biggest piece reaching the top of the box, peninsula = the piece with the lowest cells in the box
+    west = np.zeros((H, W), bool)
+    west[y0:y1, x0:x0 + 10] = True   # the dashed box is the west part: pieces are judged by their cells in the west 10 columns
+    isl = max((c for c in inbox if (c[y0:y0 + 3, x0:x0 + 10]).any()), key=lambda c: int((c & west).sum()), default=None)
+    cand_sw = [c for c in inbox if c is not isl and (c & west).any()]
+    sw = max(cand_sw, key=lambda c: int((c & west).sum()), default=None)
+    if isl is None or sw is None:
+        return out, info
+    R_ = np.arange(H)[:, None]
+    for rows in ((88, 93), (89, 92), (87, 94), (88, 92), (89, 93), (88, 94)):
+        for a, b in ((2, 8), (3, 9), (1, 8), (4, 9), (3, 8), (2, 9), (3, 7), (4, 8), (2, 7), (1, 7), (0, 7)):
+            for top in (85, 86):
+                for bot in (98, 97, 96):
+                    if time.time() > deadline:
+                        return out, info
+                    info["r30_tries"] += 1
+                    core = np.zeros((H, W), bool)
+                    core[rows[0]:rows[1] + 1, a:b + 1] = True
+                    var = np.zeros((H, W), bool)
+                    var[top:99, x0:x1 - 1] = True
+                    prot = np.broadcast_to(occ & var & ((R_ <= top) | (R_ >= bot)), out.shape)
+                    r = fill_region(out, var, var & (avail | occ), node_limit=node_limit, prefer=out, nonzero=(core | prot) & var)
+                    if r is None:
+                        continue
+                    lab = _label_components(r != 0)
+                    main = [k for k in lab if (k & isl).any() and (k & sw).any()]
+                    if not main:
+                        continue
+                    r2 = r.copy()
+                    for k in lab:
+                        if k is not main[0] and not (k & (occ & ~isl & ~sw)).any():
+                            r2[k] = 0
+                    if ((r2 != 0) & ~avail & ~occ).any() or r13.min_violations(r2) or (r13.pairs(r2) - taught_pairs()) or (windows2(r2) - window_set()):
+                        continue
+                    if ((r2 != 0) & path & ~occ).any() or (out != r2)[~box].any():
+                        continue
+                    info.update(r30_joined=True, r30_params=dict(rows=list(rows), cols=[a, b], top=top, bot=bot), r30_cells_changed=int((r2 != out).sum()),
+                                r30_cells_added=int(((r2 != 0) & ~occ).sum()), r30_cells_removed=int(((r2 == 0) & occ).sum()))
+                    return r2, info
+    return out, info
+
+
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
     max_repair_tries = 40 if VERSION >= 24 else max_repair_tries
     """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
@@ -1529,6 +1587,12 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
                 box[:] = True
             out, i29, target = _build29(out, target, placed, stamps, deadline, node_limit, box)
             v24.update(i29)
+            if VERSION >= 30:
+                g2_ = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
+                p_ = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
+                out, i30 = _join30(out, target, g2_, p_, min(deadline, time.time() + 150), node_limit)
+                v24.update(i30)
+                v24["r30_enclosed_empty_after"] = int(((out == 0) & ~_zero_reach(out != 0)).sum())
         elif VERSION == 28 and not exact26:
             import os
             bx = os.environ.get("MAPPIE_R27_BOX")
