@@ -35,7 +35,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          27: "main_learned_r25_l1_filled_example.json",
          28: "main_learned_r25_l1_filled_example.json",
          29: "main_learned_r25_l1_filled_example.json",
-         30: "main_learned_r25_l1_filled_example.json"}   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         30: "main_learned_r25_l1_filled_example.json",
+         31: "main_learned_r31_l1_handbuild.json"}   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -1587,7 +1588,7 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
                 box[:] = True
             out, i29, target = _build29(out, target, placed, stamps, deadline, node_limit, box)
             v24.update(i29)
-            if VERSION >= 30:
+            if VERSION >= 30 and os.environ.get("MAPPIE_R30_JBOX", "") != "off":   # the peninsula join is tied to his dashed box in the y230 window
                 g2_ = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
                 p_ = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
                 out, i30 = _join30(out, target, g2_, p_, min(deadline, time.time() + 150), node_limit)
