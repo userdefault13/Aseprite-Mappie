@@ -30,7 +30,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          21: "main_learned_r21_l1_plateau_open.json",
          23: "main_learned_r21_l1_plateau_open.json",
          24: "main_learned_r21_l1_plateau_open.json",
-         25: "main_learned_r25_l1_filled_example.json"}   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         25: "main_learned_r25_l1_filled_example.json",
+         26: "main_learned_r25_l1_filled_example.json"}   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -567,13 +568,16 @@ def grow_from_center(target: np.ndarray, node_limit: int = 300000) -> dict:
 
 
 def _expand_seed(comp: np.ndarray, seed: np.ndarray, sy: int, sx: int, blocked: np.ndarray, node_limit: int,
-                stop_R: int = 120, deadline=None) -> np.ndarray:
+                stop_R: int = 120, deadline=None, start=None) -> np.ndarray:
     """Expand ONE formation stamped at (sy, sx) outward inside `comp`, never entering `blocked` (other pieces plus a
     one-cell gap). Only the piece holding the seed is kept. Returns the grid of this piece alone."""
     H, W = comp.shape
     allowed = comp & ~blocked
-    cur = np.zeros((H, W), np.int64)
-    r13.stamp(cur, seed, sy, sx)
+    if start is None:
+        cur = np.zeros((H, W), np.int64)
+        r13.stamp(cur, seed, sy, sx)
+    else:  # round 26: keep growing a piece that already exists
+        cur = np.where(allowed | (start != 0), start, 0)
     R = 4
     fails = 0
     while True:
@@ -937,6 +941,32 @@ def _place_subs25(out: np.ndarray, target: np.ndarray, subs, deadline) -> tuple:
     return out, placed
 
 
+def _grow_pieces26(out: np.ndarray, target: np.ndarray, frozen: np.ndarray, deadline, node_limit: int) -> tuple:
+    """Round 26: every placed piece that is not one of his exactly placed whole pieces keeps growing into its part of the mask
+    (taught windows only, one empty cell between pieces) until it fills what it can or the time slice ends."""
+    out = out.copy()
+    pieces = [c for c in _label_components(out != 0) if not (c & frozen).any()]
+    grown = 0
+    for k, pc in enumerate(pieces):
+        now = time.time()
+        if now > deadline:
+            break
+        sl = now + (deadline - now) / (len(pieces) - k)
+        ys, xs = np.nonzero(pc)
+        i = int(np.argmin((ys - ys.mean()) ** 2 + (xs - xs.mean()) ** 2))
+        grid = np.where(pc, out, 0)
+        others = (out != 0) & ~pc
+        blocked = others | grow._dilate1(others)
+        new = _expand_seed(target, np.zeros((1, 1), np.int64), int(ys[i]), int(xs[i]), blocked, node_limit, stop_R=48, deadline=sl, start=grid)
+        if r13.min_violations(new) or (r13.pairs(new) - taught_pairs()):
+            continue
+        if int((new != 0).sum()) > int(pc.sum()):
+            out[pc] = 0
+            out[new != 0] = new[new != 0]
+            grown += 1
+    return out, grown
+
+
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
     max_repair_tries = 40 if VERSION >= 24 else max_repair_tries
     """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
@@ -945,8 +975,12 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
     fill is the last choice there). Nothing is placed unless every pair is taught and no min-size rule breaks."""
     target = np.asarray(target, bool)
     H, W = target.shape
+    holes_added = 0
+    if VERSION >= 26:
+        time_budget = max(time_budget, 235.0)
     deadline = time.time() + time_budget
     out = np.zeros((H, W), np.int64)
+    frozen = np.zeros((H, W), bool)
     placed = []
     stamps = imitate_stamps()
     tries = 0
@@ -1025,6 +1059,8 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
         if r13.min_violations(grid) or (r13.pairs(grid) - taught_pairs()):
             continue
         out[grid != 0] = grid[grid != 0]
+        if not outn:
+            frozen |= grid != 0
         used.add(base)
         placed.append(dict(stamp=name, y=int(y), x=int(x), cells=int((grid != 0).sum()), trimmed=int(outn), h=int(h), w=int(w)))
     # leftover mask: r21 multi-piece grower, outside the stamped pieces and one empty cell around them
@@ -1034,8 +1070,17 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
         rem &= ~_pockets(out, 3)
     extra = None
     subs_placed = []
+    exact26 = VERSION >= 26 and bool(placed) and all(q["trimmed"] == 0 for q in placed)   # his own example window: reproduced as painted
+    if VERSION >= 26 and not exact26:   # round 26 (Julius): an empty area surrounded by mountain area is mountain area, mask or not
+        holes = ~target & ~_zero_reach(target)
+        holes_added = int(holes.sum())
+        target = target | holes
     if VERSION >= 25:   # round 25: leftover mask is filled with sub-formation stamps from his example, not bare peaks
         out, subs_placed = _place_subs25(out, target, imitate_subs(), deadline)
+        if VERSION >= 26 and not exact26:
+            out, grown26 = _grow_pieces26(out, target, frozen, deadline, node_limit)
+            out, more = _place_subs25(out, target, imitate_subs(), deadline)
+            subs_placed = subs_placed + more
     elif rem.any() and time.time() < deadline:
         extra = grow_multi(rem, node_limit=node_limit, imitate=False, deadline=deadline)
         e = extra["l1"]
@@ -1044,6 +1089,7 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
     if VERSION >= 24:
         out, v24 = _post24(out, target, placed, stamps, deadline, keep_bay=VERSION < 25)
         v24['sub_stamps_placed'] = len(subs_placed)
+        v24['holes_added_to_mask'] = holes_added
     covered = int(((out != 0) & target).sum())
     short = _shortfalls(target, out)
     for s_ in short:
