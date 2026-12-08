@@ -38,7 +38,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          30: "main_learned_r25_l1_filled_example.json",
          31: "main_learned_r31_l1_handbuild.json",
          32: "main_learned_r32_l1_handbuild_east.json",
-         33: "main_learned_r33_l1_filled_rules.json"}   # round 33: v31 + v4 windows as vocabulary; the form comes from rules 5-7 (_build33), never from stamping his tiles   # round 32: + windows from his v3 hand build with the east growth (a730f173)   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         33: "main_learned_r33_l1_filled_rules.json",
+         34: "main_learned_r33_l1_filled_rules.json"}   # round 34: same learned set as v33; + rule 8 (never drop walk-placed mountain)   # round 33: v31 + v4 windows as vocabulary; the form comes from rules 5-7 (_build33), never from stamping his tiles   # round 32: + windows from his v3 hand build with the east growth (a730f173)   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -1540,6 +1541,54 @@ def _build33(out, target, box, g2, path, deadline, node_limit):
     return out, info, S
 
 
+_W34 = None
+
+
+def _build34(out, target, box, g2, path, deadline, node_limit):
+    """Round 34, rule 8 (the west column keeps its south end): the growth walk and peninsula join are also run on the west part of the box
+    alone (cols < 37, as in r31). Mountain that walk built and the merged outline (rules 5-7) dropped is restored (components of >= 10 cells,
+    west of col 40) and only its neighbourhood (2 cells, widened up to 12 until the seam solves) is re-solved from the taught windows, so the column joins the merged range.
+    Everything else, including the whole east box, stays exactly as rules 5-7 left it."""
+    import os
+    if os.environ.get("MAPPIE_R34_DUMP"):
+        np.savez(os.environ["MAPPIE_R34_DUMP"], out=out, target=target, box=box, g2=g2, path=path, w31=(_W34 if _W34 is not None else np.zeros_like(out)))
+    res, info, S = _build33(out, target, box, g2, path, deadline, node_limit)
+    if _W34 is None:
+        return res, info, S
+    H, W = res.shape
+    cols = np.zeros((H, W), bool); cols[:, :40] = True
+    w = _W34
+    lost = (w != 0) & (res == 0) & box & cols
+    lost = np.logical_or.reduce([c for c in _label_components(lost) if c.sum() >= 10] + [np.zeros_like(lost)])
+    info["r34_lost_cells"] = int(lost.sum())
+    if not lost.any():
+        return res, info, S
+    S8 = S | (w != 0)
+    tries = []
+    for rad in (2, 4, 6, 8, 10, 12):   # the seam re-solve grows until the body's west rim can be re-tiled around the restored column
+        d = lost.copy()
+        for _ in range(rad):
+            d = grow._dilate1(d)
+        v = d & box & cols
+        base = res.copy(); base[lost] = w[lost]
+        for must in (lost, None):
+            t0 = time.time()
+            r2 = fill_region(base, v, v & S8, node_limit=node_limit * 4, prefer=base, nonzero=must, edge_mask=S8)
+            tries.append((rad, must is not None, "none" if r2 is None else "solved", round(time.time() - t0, 1)))
+            if r2 is None:
+                continue
+            for c in _label_components(r2 != 0):
+                if c.sum() < 16 and not (c & ~box).any():
+                    r2 = r2.copy(); r2[c] = 0
+            if r13.min_violations(r2) or (r13.pairs(r2) - taught_pairs()):
+                continue
+            enc1 = (r2 == 0) & ~_zero_reach(r2 != 0) & box
+            info.update(r34_restored=int(((r2 != 0) & lost).sum()), r34_resolved_cells=int(v.sum()), r34_enclosed_left=int(enc1.sum()), r34_radius=rad, r34_tries=tries)
+            return r2, info, S8
+    info["r34_failed"] = True; info["r34_tries"] = tries
+    return res, info, S
+
+
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
     max_repair_tries = 40 if VERSION >= 24 else max_repair_tries
     """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
@@ -1677,12 +1726,23 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
                 box[a_:b_, c_:d_] = True
             else:
                 box[:] = True
+            global _W34
+            _W34 = None
+            if VERSION >= 34:   # round 34, rule 8: the growth walk + peninsula join also run on the west part of the box alone (cols < 37), as in r31
+                b31 = box.copy(); b31[:, 37:] = False
+                if b31.any():
+                    g2w = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
+                    pw = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
+                    ow, _iw, tw = _build29(out.copy(), target.copy(), placed, stamps, deadline, node_limit, b31)
+                    if os.environ.get("MAPPIE_R30_JBOX", "") != "off":
+                        ow, _ = _join30(ow, tw, g2w, pw, min(deadline, time.time() + 150), node_limit)
+                    _W34 = ow
             out, i29, target = _build29(out, target, placed, stamps, deadline, node_limit, box)
             v24.update(i29)
             if VERSION >= 33:   # round 33: rules 5-7 (pocket fill, join by merged silhouette, growth over the mask) replace the r30 targeted join
                 g2_ = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
                 p_ = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
-                out, i33, _S33 = _build33(out, target, box, g2_, p_, min(deadline, time.time() + 200), node_limit)
+                out, i33, _S33 = (_build34 if VERSION >= 34 else _build33)(out, target, box, g2_, p_, min(deadline, time.time() + 200), node_limit)
                 v24.update(i33)
             elif VERSION >= 30 and os.environ.get("MAPPIE_R30_JBOX", "") != "off":   # the peninsula join is tied to his dashed box in the y230 window
                 g2_ = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
