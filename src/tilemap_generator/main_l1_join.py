@@ -39,7 +39,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          31: "main_learned_r31_l1_handbuild.json",
          32: "main_learned_r32_l1_handbuild_east.json",
          33: "main_learned_r33_l1_filled_rules.json",
-         34: "main_learned_r33_l1_filled_rules.json"}   # round 34: same learned set as v33; + rule 8 (never drop walk-placed mountain)   # round 33: v31 + v4 windows as vocabulary; the form comes from rules 5-7 (_build33), never from stamping his tiles   # round 32: + windows from his v3 hand build with the east growth (a730f173)   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         34: "main_learned_r33_l1_filled_rules.json",
+         35: "main_learned_r33_l1_filled_rules.json"}   # round 35: same learned set; rules 1-8 per mountain region over the whole window   # round 34: same learned set as v33; + rule 8 (never drop walk-placed mountain)   # round 33: v31 + v4 windows as vocabulary; the form comes from rules 5-7 (_build33), never from stamping his tiles   # round 32: + windows from his v3 hand build with the east growth (a730f173)   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -1553,6 +1554,9 @@ def _build34(out, target, box, g2, path, deadline, node_limit):
     if os.environ.get("MAPPIE_R34_DUMP"):
         np.savez(os.environ["MAPPIE_R34_DUMP"], out=out, target=target, box=box, g2=g2, path=path, w31=(_W34 if _W34 is not None else np.zeros_like(out)))
     res, info, S = _build33(out, target, box, g2, path, deadline, node_limit)
+    if VERSION >= 35 and info.get("r33_failed"):   # round 35: the one-shot outline failed (box edge clash); solve region by region instead
+        res, i35, S = _build35(out, target, box, g2, path, deadline, node_limit)
+        info.update(i35)
     if _W34 is None:
         return res, info, S
     H, W = res.shape
@@ -1589,6 +1593,89 @@ def _build34(out, target, box, g2, path, deadline, node_limit):
     return res, info, S
 
 
+import os as _os
+_R35_DEBUG = bool(_os.environ.get("MAPPIE_R35_DEBUG"))
+_R35_TRY_S = 25.0   # seconds per outline attempt
+
+
+def _silhouette35(out, target, box, g2, path):
+    """Rules 5-7 silhouette (as in _build33) + the r35 gap from fixed mountain outside the build area."""
+    land = (target | g2) & ~path & box
+    S0 = (out != 0) & box
+    red = target & box & ~path
+    near = S0.copy()
+    for _ in range(2):
+        near = grow._dilate1(near)
+    grow7 = np.zeros_like(red)
+    for c in _label_components(red):
+        if (c & near).any():
+            grow7 |= c
+    S = S0 | grow7
+    S = S | (_closing(S, 2) & land)
+    enc = ~S & ~_zero_reach(S | ~box) & box & ~path
+    S = S | enc
+    fx = (out != 0) & ~box
+    for _ in range(2):
+        fx = grow._dilate1(fx)
+    S = S & ~(fx & ~S0)
+    S = S0 | (S & g2)   # new mountain only on rule-2 grass (never water, lake bank, trees, POI or path)
+    return S, S0
+
+
+def _build35(out, target, box, g2, path, deadline, node_limit, min_cells=12):
+    """Round 35: rules 5-7 + closed rim solved one mountain region (connected piece of the silhouette) at a time. A region whose outline
+    cannot be solved at any interior depth is shrunk (its added cells dropped, only what was already there kept and re-solved); if that
+    also fails the region falls back to the input (r31) cells. Every region's result is checked (taught pairs, min size) before it is kept."""
+    S, S0 = _silhouette35(out, target, box, g2, path)
+    H, W = out.shape
+    yy, xx = np.mgrid[0:H, 0:W]
+    chk = np.where((yy + xx) % 2 == 0, 15, 16)
+    cur = out.copy()
+    regions = []
+    comps = sorted(_label_components(S), key=lambda c: -int(c.sum()))
+    for c in comps:
+        ys, xs = np.nonzero(c)
+        rec = dict(rows=[int(ys.min()), int(ys.max())], cols=[int(xs.min()), int(xs.max())], cells=int(c.sum()))
+        if c.sum() < min_cells or time.time() > deadline:
+            rec["result"] = "kept (too small)" if c.sum() < min_cells else "kept (time)"
+            regions.append(rec); continue
+        done = False
+        for stage, C in (("rules", c), ("shrunk", c & S0)):
+            if done or not C.any():
+                continue
+            for extra in range(4):
+                if time.time() > deadline:
+                    break
+                ext = C | ((cur != 0) & ~box)   # mountain that continues outside the build area is part of the shape, not its outline
+                I = _erode_rect33(ext, 2 + extra, 5 + extra, 3 + extra, 3 + extra) & C
+                ring = C & ~I
+                base = cur.copy()
+                base[c & ~C] = 0
+                base[I] = chk[I]
+                I4 = I.copy(); I4[1:] |= I[:-1]; I4[:-1] |= I[1:]; I4[:, 1:] |= I[:, :-1]; I4[:, :-1] |= I[:, 1:]
+                need = ring & I4
+                t0 = time.time()
+                r = fill_region(base, ring, ring, node_limit=node_limit, prefer=cur, nonzero=need, edge_mask=ext, time_limit=min(deadline, time.time() + _R35_TRY_S))
+                rec.setdefault("tries", []).append((stage, extra, int(ring.sum()), "none" if r is None else "solved", round(time.time() - t0, 1)))
+                if _R35_DEBUG:
+                    print("r35", rec["rows"], rec["cols"], rec["tries"][-1], flush=True)
+                if r is None:
+                    continue
+                for q in _label_components((r != 0) & c):
+                    if q.sum() < 16 and not (grow._dilate1(q) & (r != 0) & ~c).any():
+                        r = r.copy(); r[q] = 0
+                if r13.min_violations(r) or (r13.pairs(r) - taught_pairs()):
+                    continue
+                enc1 = (r == 0) & ~_zero_reach(r != 0) & c
+                rec.update(result=stage, depth=extra, interior=int(I.sum()), enclosed=int(enc1.sum()))
+                cur = r; done = True
+                break
+        if not done:
+            rec["result"] = "fallback (input kept)"
+        regions.append(rec)
+    return cur, dict(r35_regions=regions), S
+
+
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
     max_repair_tries = 40 if VERSION >= 24 else max_repair_tries
     """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
@@ -1600,6 +1687,8 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
     holes_added = 0
     if VERSION >= 26:
         time_budget = max(time_budget, 235.0)
+    if _os.environ.get("MAPPIE_TIME_BUDGET"):   # round 35: a loaded machine can run the box build past the wall-clock deadline; allow a longer budget (default unchanged)
+        time_budget = max(time_budget, float(_os.environ["MAPPIE_TIME_BUDGET"]))
     deadline = time.time() + time_budget
     own32 = VERSION if VERSION >= 32 else None   # round 32: whole-window phases run on the v31 set (crop-only); the new windows are used only by the box build
     if own32 is not None:
@@ -1744,6 +1833,10 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
                 p_ = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
                 out, i33, _S33 = (_build34 if VERSION >= 34 else _build33)(out, target, box, g2_, p_, min(deadline, time.time() + 200), node_limit)
                 v24.update(i33)
+                if VERSION >= 35 and os.environ.get("MAPPIE_R35_FULL", "on") != "off":   # round 35: the rest of the window, region by region
+                    rest = ~box
+                    out, i35f, _S35 = _build35(out, target, rest, g2_, p_, time.time() + float(os.environ.get("MAPPIE_R35_SECS", "300")), node_limit)
+                    v24["r35_full_regions"] = i35f["r35_regions"]
             elif VERSION >= 30 and os.environ.get("MAPPIE_R30_JBOX", "") != "off":   # the peninsula join is tied to his dashed box in the y230 window
                 g2_ = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
                 p_ = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
@@ -1918,7 +2011,7 @@ _FILL = (15, 16, 37, 38)
 _FILL23 = (15, 16, 37, 38)
 
 
-def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None, mask=None, nonzero=None, edge_mask=None):
+def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None, mask=None, nonzero=None, edge_mask=None, time_limit=None):
     """Re-tile the var cells of l1 (allow = may be non-zero) so every 2x2 window is one of his. Cells outside var are fixed.
     prefer: optional grid of preferred values (default l1).
     mask: round 21 only (VERSION >= 21): the real mask; a plateau-fill tile (15/16/37/38) may not sit 4-adjacent to a cell
@@ -2016,7 +2109,7 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
         placed = False
         while opts and not placed:
             nodes += 1
-            if nodes > node_limit:
+            if nodes > node_limit or (time_limit is not None and time.time() > time_limit):
                 return None
             v = opts.pop(0)
             snap = D.copy()
@@ -2034,7 +2127,7 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
             D[...] = snap
             while opts and not placed:
                 nodes += 1
-                if nodes > node_limit:
+                if nodes > node_limit or (time_limit is not None and time.time() > time_limit):
                     return None
                 v = opts.pop(0)
                 snap2 = D.copy()
