@@ -24,7 +24,8 @@ from . import main_l1_grow as grow
 from . import main_r13 as r13
 
 JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross_joins.json", 17: "main_learned_r17_l1_plateau_fill.json",
-         18: "main_learned_r18_l1_cross_to_rect.json"}
+         18: "main_learned_r18_l1_cross_to_rect.json",
+         20: "main_learned_r20_l1_world100_edit.json"}
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -164,6 +165,8 @@ def _base_windows() -> frozenset:
                 w |= windows2(m)
         except Exception:
             pass
+    for grp in load_r15().get("new_windows_r20", {}).values():  # round 20: 2x2 windows from his hand-painted world window
+        w |= {tuple(int(v) for v in x) for x in grp} - {(0, 0, 0, 0)}
     return frozenset(w)
 
 
