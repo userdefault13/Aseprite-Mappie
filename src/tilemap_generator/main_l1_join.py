@@ -37,7 +37,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          29: "main_learned_r25_l1_filled_example.json",
          30: "main_learned_r25_l1_filled_example.json",
          31: "main_learned_r31_l1_handbuild.json",
-         32: "main_learned_r32_l1_handbuild_east.json"}   # round 32: + windows from his v3 hand build with the east growth (a730f173)   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         32: "main_learned_r32_l1_handbuild_east.json",
+         33: "main_learned_r33_l1_filled_rules.json"}   # round 33: v31 + v4 windows as vocabulary; the form comes from rules 5-7 (_build33), never from stamping his tiles   # round 32: + windows from his v3 hand build with the east growth (a730f173)   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -1455,6 +1456,90 @@ def _join30(out: np.ndarray, target: np.ndarray, g2: np.ndarray, path: np.ndarra
     return out, info
 
 
+def _erode_rect33(S, n, s, w, e):
+    H, W = S.shape
+    P = np.pad(S, ((n, s), (w, e)), constant_values=False)
+    I = np.ones_like(S)
+    for dy in range(-n, s + 1):
+        for dx in range(-w, e + 1):
+            I &= P[n + dy:n + dy + H, w + dx:w + dx + W]
+    return I
+
+def _build33(out, target, box, g2, path, deadline, node_limit):
+    """Rule 5 (pocket fill): an enclosed empty pocket is flat plateau, one 15/16 checkerboard (15 where y+x even), no inner rims or ridges.
+    Rule 6 (join): pieces whose gap is <= 4 cells merge into one silhouette (closing r=2) over land that is not path; the merged
+    interior is plateau and only the outer silhouette gets rims and corner connectors (solved from the taught windows).
+    Rule 7 (east growth): the silhouette grows over the red mountain-area mask in the box that touches it (within 2 cells).
+    Faces: plateau starts 2 cells in from a north edge, 5 in from a south edge, 3 in from west/east edges (his v4 rim depths)."""
+    land = (target | g2) & ~path & box
+    occ = (out != 0)
+    S0 = occ & box
+    # rule 7: grow over mask components in the box that touch the piece
+    red = target & box & ~path
+    near = S0.copy()
+    for _ in range(2):
+        near = grow._dilate1(near)
+    grow7 = np.zeros_like(red)
+    for c in _label_components(red):
+        if (c & near).any():
+            grow7 |= c
+    S = S0 | grow7
+    # rule 6: merge across gaps <= 4 (closing r=2), land only
+    S = S | (_closing(S, 2) & land)
+    # rule 5: fill enclosed pockets (not path)
+    enc = ~S & ~_zero_reach(S | ~box) & box & ~path
+    S = S | enc
+    info = dict(r33_grow7=int((grow7 & ~S0).sum()), r33_join6=0, r33_fill5=int(enc.sum()))
+    H, W = out.shape
+    yy, xx = np.mgrid[0:H, 0:W]
+    chk = np.where((yy + xx) % 2 == 0, 15, 16)
+    keep = None
+    tries = []
+    info['r33_tries'] = tries
+    for extra in range(0, 4):
+        if time.time() > deadline:
+            break
+        I = _erode_rect33(S, 2 + extra, 5 + extra, 3 + extra, 3 + extra) & box
+        base = out.copy()
+        base[box & ~S] = 0
+        base[I] = chk[I]
+        ring = box & S & ~I
+        # ring cells adjacent to the box edge with fixed outside neighbours are var too
+        var = ring.copy()
+        I4 = I.copy(); I4[1:] |= I[:-1]; I4[:-1] |= I[1:]; I4[:, 1:] |= I[:, :-1]; I4[:, :-1] |= I[:, 1:]
+        rimneed = ring & I4   # the plateau interior is always closed by a rim (never plateau against empty)
+        must = None
+        for k in range(2):   # rule 1: empty cells the solver leaves inside the silhouette must be mountain on the retry
+            if time.time() > deadline:
+                break
+            t0 = time.time()
+            nz = rimneed if must is None else (rimneed | must)
+            res = fill_region(base, var, var, node_limit=node_limit * 4, prefer=out, nonzero=nz, edge_mask=S)
+            tries.append((extra, k, "none" if res is None else "solved", round(time.time() - t0, 1)))
+            if res is None:
+                break
+            for c in _label_components(res != 0):   # a speck the solver leaves apart from the range is dropped (min size rule)
+                if c.sum() < 16 and not (c & ~box).any():
+                    res = res.copy(); res[c] = 0
+            enc1 = (res == 0) & ~_zero_reach(res != 0) & box
+            mv = r13.min_violations(res); up = r13.pairs(res) - taught_pairs()
+            ok = not mv and not up
+            tries.append(("check", len(mv), sorted(up)[:4], int(enc1.sum())))
+            if ok:
+                cur = dict(info, r33_erode_extra=extra, r33_ring=int(ring.sum()), r33_interior=int(I.sum()), r33_enclosed_left=int(enc1.sum()), r33_retry=k)
+                if not enc1.any():
+                    info.update(cur)
+                    return res, info, S
+                if keep is None or enc1.sum() < keep[0]:
+                    keep = (int(enc1.sum()), res, cur)
+            must = enc1 if must is None else (must | enc1)
+    if keep is not None:
+        info.update(keep[2])
+        return keep[1], info, S
+    info.update(r33_failed=True)
+    return out, info, S
+
+
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
     max_repair_tries = 40 if VERSION >= 24 else max_repair_tries
     """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
@@ -1594,7 +1679,12 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
                 box[:] = True
             out, i29, target = _build29(out, target, placed, stamps, deadline, node_limit, box)
             v24.update(i29)
-            if VERSION >= 30 and os.environ.get("MAPPIE_R30_JBOX", "") != "off":   # the peninsula join is tied to his dashed box in the y230 window
+            if VERSION >= 33:   # round 33: rules 5-7 (pocket fill, join by merged silhouette, growth over the mask) replace the r30 targeted join
+                g2_ = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
+                p_ = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
+                out, i33, _S33 = _build33(out, target, box, g2_, p_, min(deadline, time.time() + 200), node_limit)
+                v24.update(i33)
+            elif VERSION >= 30 and os.environ.get("MAPPIE_R30_JBOX", "") != "off":   # the peninsula join is tied to his dashed box in the y230 window
                 g2_ = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
                 p_ = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
                 out, i30 = _join30(out, target, g2_, p_, min(deadline, time.time() + 150), node_limit)
@@ -1750,6 +1840,9 @@ def restamp(res: dict, shape) -> np.ndarray:
 def _wmodel():
     alpha, idx, _, _, _ = _tables()
     Wl = sorted(window_set_static() | {(0, 0, 0, 0)})
+    if VERSION >= 33:   # round 33: the solver only uses windows whose six pairs are all taught (9 legacy windows were not)
+        T = taught_pairs()
+        Wl = [w for w in Wl if not ({("H", w[0], w[1]), ("H", w[2], w[3]), ("V", w[0], w[2]), ("V", w[1], w[3]), ("D", w[0], w[3]), ("A", w[1], w[2])} - T)]
     Wa = np.array([[idx[v] for v in w] for w in Wl], np.int64)
     freq = np.bincount(Wa.ravel(), minlength=len(alpha)).astype(np.float64)
     return alpha, idx, Wa, freq
@@ -1765,7 +1858,7 @@ _FILL = (15, 16, 37, 38)
 _FILL23 = (15, 16, 37, 38)
 
 
-def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None, mask=None, nonzero=None):
+def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None, mask=None, nonzero=None, edge_mask=None):
     """Re-tile the var cells of l1 (allow = may be non-zero) so every 2x2 window is one of his. Cells outside var are fixed.
     prefer: optional grid of preferred values (default l1).
     mask: round 21 only (VERSION >= 21): the real mask; a plateau-fill tile (15/16/37/38) may not sit 4-adjacent to a cell
@@ -1796,8 +1889,8 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
                     D[yy + 1, xx + 1, idx[v]] = True
                 else:
                     return None
-    if VERSION == 21 and mask is not None:
-        pm = np.pad(np.asarray(mask, bool), 1)[y0:y1 + 2, x0:x1 + 2]   # (h+2, w+2) padded like D; outside the grid = outside the mask
+    if (VERSION == 21 and mask is not None) or edge_mask is not None:   # r33: edge_mask = silhouette; no plateau on its outer edge
+        pm = np.pad(np.asarray(mask if edge_mask is None else edge_mask, bool), 1)[y0:y1 + 2, x0:x1 + 2]   # (h+2, w+2) padded like D; outside the grid = outside the mask
         inner = pm[1:-1, 1:-1]
         outn = ~(pm[:-2, 1:-1] & pm[2:, 1:-1] & pm[1:-1, :-2] & pm[1:-1, 2:]) | ~inner
         for yy in range(h):
