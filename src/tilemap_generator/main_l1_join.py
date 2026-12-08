@@ -33,7 +33,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          25: "main_learned_r25_l1_filled_example.json",
          26: "main_learned_r25_l1_filled_example.json",
          27: "main_learned_r25_l1_filled_example.json",
-         28: "main_learned_r25_l1_filled_example.json"}   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         28: "main_learned_r25_l1_filled_example.json",
+         29: "main_learned_r25_l1_filled_example.json"}   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -1239,6 +1240,161 @@ def _build28(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline
     return out, info, target
 
 
+def _stretch29(a: np.ndarray, axis: int, k: int, L: int, n: int) -> np.ndarray:
+    if axis == 0:
+        return np.vstack([a[:k + L]] + [a[k:k + L]] * n + [a[k + L:]])
+    return np.hstack([a[:, :k + L]] + [a[:, k:k + L]] * n + [a[:, k + L:]])
+
+
+def _lib29(max_n: int = 10) -> list:
+    """Round 29: his formations (r25 subs + whole pieces + mirrors) plus their stretched versions: a straight middle block of rows
+    (or columns) repeated n times. A stretch is kept only when every pair/window it makes is taught and no min rule breaks."""
+    ok = lambda a: is_taught(a) and not (windows2(a) - window_set()) and not r13.min_violations(a)
+    lib = []
+    for nm, F in imitate_subs():
+        rows = (F != 0).sum(1)
+        vt = bool(rows[-1] <= 2 and rows[-1] < rows.max())   # pointed V tip at the bottom
+        lib.append((nm, F, vt))
+        for ax in (0, 1):
+            for L in (1, 2):
+                for k in range(F.shape[ax] - L + 1):
+                    if not ok(_stretch29(F, ax, k, L, 1)):
+                        continue
+                    for n in range(1, max_n + 1):
+                        a = _stretch29(F, ax, k, L, n)
+                        if ok(a):
+                            lib.append(("%s_%s%dx%d" % (nm, "rows" if ax == 0 else "cols", k, n), a, vt))
+    return lib
+
+
+def _corr29(field: np.ndarray, occm: np.ndarray, S: int) -> np.ndarray:
+    H, W = field.shape
+    o = np.zeros((S, S))
+    o[:occm.shape[0], :occm.shape[1]] = occm
+    c = np.fft.irfft2(np.fft.rfft2(field.astype(float), s=(S, S)) * np.conj(np.fft.rfft2(o)), s=(S, S))[:H, :W]
+    return np.rint(c).astype(int)
+
+
+def _walk29(out: np.ndarray, target: np.ndarray, box: np.ndarray, deadline, node_limit: int, g2: np.ndarray, path: np.ndarray) -> tuple:
+    """Round 29 (Julius's hand build): find the biggest blank red pocket, seed the smallest V-tip formation there stretched along its
+    straight middle rows toward the open red, merge it into the mountain it touches with the taught windows, then take the next pocket
+    (the turn) and continue until nothing fits."""
+    H, W = out.shape
+    S = 1
+    while S < H + 64:
+        S *= 2
+    out = out.copy()
+    lib = _lib29()
+    avail_base = (target | g2) & box & ~path
+    log = []
+    for step in range(8):
+        if time.time() > deadline:
+            break
+        occ = out != 0
+        free = avail_base & ~occ & ~grow._dilate1(occ)
+        pk = sorted(_regions4(free), key=len, reverse=True)
+        if not pk or len(pk[0]) < 12:
+            break
+        P = np.zeros((H, W), bool)
+        for c in pk[0]:
+            P[c] = True
+        pys = [c[0] for c in pk[0]]
+        allowS = avail_base & ~occ
+        ring = grow._dilate1(occ) & ~occ
+        cands = []
+        for nm, a, vt in lib:
+            m = a != 0
+            n = int(m.sum())
+            h, w = a.shape
+            if h > H or w > W:
+                continue
+            fit = _corr29(allowS, m, S) == n
+            fit[H - h + 1:, :] = False
+            fit[:, W - w + 1:] = False
+            if not fit.any():
+                continue
+            inP = _corr29(P, m, S)
+            con = _corr29(ring, m, S)
+            ys, xs = np.nonzero(fit & (inP >= 0.6 * n))
+            for y, x in zip(ys, xs):
+                bottom_ok = vt and (y + h - 1) >= max(pys) - 1
+                cands.append((int(inP[y, x]) + 4 * min(int(con[y, x]), 6) + (8 if bottom_ok else 0), nm, int(y), int(x), int(con[y, x]), bottom_ok))
+        if step == 0 and any(c_[5] for c_ in cands):   # his step 2: the first seed is a pointed V-tip formation with its tip at the pocket's south end
+            cands = [c_ for c_ in cands if c_[5]]
+        cands.sort(key=lambda c_: -c_[0])
+        placed = False
+        tried = 0
+        failed = []
+        attempts = []
+        for sc, nm, y, x, con, vt in cands:
+            if tried >= 40 or time.time() > deadline:
+                break
+            if failed.count((y, x)) >= 2:   # at most 2 shapes per exact spot, then move on
+                continue
+            tried += 1
+            failed.append((y, x))
+            attempts.append((nm, y, x, con, sc))
+            a = dict((n_, a_) for n_, a_, _v in lib)[nm]
+            m = np.zeros((H, W), bool)
+            m[y:y + a.shape[0], x:x + a.shape[1]] = a != 0
+            cand = out.copy()
+            r13.stamp(cand, a, y, x)
+            merged = False
+            if con:
+                zone = (m & grow._dilate1(occ)) | (occ & grow._dilate1(m))
+                for kk in (2, 3, 4):
+                    var = zone.copy()
+                    for _ in range(kk):
+                        var = grow._dilate1(var)
+                    var &= (avail_base | occ | m) & box
+                    keep = (m | occ) & var & ~grow._dilate1(zone)
+                    r = fill_region(cand, var, var, node_limit=node_limit, prefer=cand, nonzero=keep)
+                    if r is None:
+                        continue
+                    if r13.min_violations(r) or (r13.pairs(r) - taught_pairs()) or ((r != 0) & ~occ & ~avail_base).any():
+                        continue
+                    rc = _label_components(r != 0)
+                    touched = [c_ for c_ in _label_components(occ) if (c_ & grow._dilate1(m)).any()]
+                    if any((c_ & m).any() and all((c_ & t_).any() for t_ in touched) for c_ in rc):
+                        cand, merged = r, True
+                        break
+                if not merged:
+                    continue   # touching but not joinable: try the next placement
+            elif r13.min_violations(cand) or (r13.pairs(cand) - taught_pairs()):
+                continue
+            ys_, xs_ = np.nonzero(m)
+            log.append(dict(step=step, stamp=nm, y=y, x=x, h=int(a.shape[0]), w=int(a.shape[1]), cells=int(m.sum()), vtip=vt, contact=con, merged=merged,
+                            pocket=len(pk[0]), centre=[round(float(ys_.mean()), 1), round(float(xs_.mean()), 1)], attempts_before=attempts[:-1][:8]))
+            out = cand
+            placed = True
+            break
+        if not placed:
+            log.append(dict(step=step, stopped=True, pocket=len(pk[0]), candidates=len(cands), tried=tried,
+                            best=[(c_[1], c_[2], c_[3], c_[4]) for c_ in cands[:3]]))
+            break
+    return out, log
+
+
+def _build29(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline, node_limit: int, box: np.ndarray) -> tuple:
+    deadline = min(deadline, time.time() + 150)
+    g2 = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
+    path = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
+    target = target.copy()
+    ext = _closing(target | (out != 0), 2) & g2 & ~path & ~target & box   # rule 2
+    target |= ext
+    before = out.copy()
+    out, log = _walk29(out, target, box, deadline, node_limit, g2, path)
+    target |= (out != 0) & g2
+    enc = (out == 0) & ~_zero_reach(out != 0)   # rule 1
+    target |= enc
+    out, pi = _post24(out, target, placed, stamps, deadline, keep_bay=False)
+    new = (out != 0) & (before == 0)
+    info = dict(r29_walk=log, r29_rule2_cells_added=int(ext.sum()), r29_holes_sealed=pi["enclosed_filled"],
+                r29_holes_unsealed_cells=int(((out == 0) & ~_zero_reach(out != 0)).sum()), r29_new_cells=int(new.sum()),
+                r29_new_on_grass=int((new & g2).sum()), r29_path_overwritten=int(((out != 0) & path & (before == 0)).sum()))
+    return out, info, target
+
+
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
     max_repair_tries = 40 if VERSION >= 24 else max_repair_tries
     """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
@@ -1362,7 +1518,18 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
         out, v24 = _post24(out, target, placed, stamps, deadline, keep_bay=VERSION < 25)
         v24['sub_stamps_placed'] = len(subs_placed)
         v24['holes_added_to_mask'] = holes_added
-        if VERSION >= 28 and not exact26:
+        if VERSION >= 29 and not exact26:
+            import os
+            bx = os.environ.get("MAPPIE_R27_BOX")
+            box = np.zeros((H, W), bool)
+            if bx:
+                a_, b_, c_, d_ = (int(v) for v in bx.split(","))
+                box[a_:b_, c_:d_] = True
+            else:
+                box[:] = True
+            out, i29, target = _build29(out, target, placed, stamps, deadline, node_limit, box)
+            v24.update(i29)
+        elif VERSION == 28 and not exact26:
             import os
             bx = os.environ.get("MAPPIE_R27_BOX")
             box = np.zeros((H, W), bool)
