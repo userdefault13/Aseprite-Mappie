@@ -29,7 +29,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          20: "main_learned_r20_l1_world100_edit.json",
          21: "main_learned_r21_l1_plateau_open.json",
          23: "main_learned_r21_l1_plateau_open.json",
-         24: "main_learned_r21_l1_plateau_open.json"}   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         24: "main_learned_r21_l1_plateau_open.json",
+         25: "main_learned_r25_l1_filled_example.json"}   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -42,7 +43,7 @@ def use_version(v: int) -> None:
     """Switch the learned set (15 = L/U join sheet, 16 = + cross). Clears every cache."""
     global VERSION, JSON_NAME
     VERSION, JSON_NAME = int(v), JSONS[int(v)]
-    for f in (load_r15, taught_pairs, _tables, templates, strict_pairs, seam_pairs, _base_windows, _wmodel):
+    for f in (load_r15, taught_pairs, _tables, templates, strict_pairs, seam_pairs, _base_windows, _wmodel, imitate_stamps, imitate_subs):
         f.cache_clear()
 JOIN_MIN_GAIN = 6
 SEAM_R = 2
@@ -709,7 +710,7 @@ _STAMP_ORIGIN: dict = {}
 @lru_cache(maxsize=1)
 def imitate_stamps() -> tuple:
     """Round 23: Julius's hand-painted pieces as exact tile stamps (+ horizontal mirrors that stay fully taught)."""
-    d = json.loads(Path(__file__).with_name("main_learned_r23_l1_julius_stamps.json").read_text())
+    d = json.loads(Path(__file__).with_name("main_learned_r25_l1_filled_stamps.json" if VERSION >= 25 else "main_learned_r23_l1_julius_stamps.json").read_text())
     out = []
     for name, v in sorted(d["stamps"].items(), key=lambda kv: -kv[1]["cells"]):
         _STAMP_ORIGIN[name] = tuple(v["origin_in_window"])
@@ -782,7 +783,7 @@ def _bad_win(g: np.ndarray) -> set:
     return windows2(g) - window_set()
 
 
-def _post24(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline) -> tuple:
+def _post24(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline, keep_bay: bool = True) -> tuple:
     """Round 24: (c) drop rimless plateau slivers and put his peak stamps in their place, (2) fill every enclosed region
     (plateau tops, holes inside a piece) with the 15/16 checkerboard, 15 where y+x is even. A region that connects to the
     outside grass is not enclosed. His own empty bay (a big enclosed hole inside a stamp placed exactly) is left as he drew it."""
@@ -837,7 +838,7 @@ def _post24(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline)
         info["enclosed_regions"] += 1
         ys = [c[0] for c in cells]
         xs = [c[1] for c in cells]
-        if len(cells) >= 100 and any(a <= min(ys) and max(ys) < b and c <= min(xs) and max(xs) < d for a, b, c, d in exact):
+        if keep_bay and len(cells) >= 100 and any(a <= min(ys) and max(ys) < b and c <= min(xs) and max(xs) < d for a, b, c, d in exact):
             info["enclosed_left_his_bay"] += 1
             continue
         if any(not target[y, x] for y, x in cells):
@@ -865,6 +866,75 @@ def _post24(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline)
     reach = _zero_reach(out != 0)
     info["enclosed_unfilled_cells"] = int(((out == 0) & ~reach).sum())
     return out, info
+
+
+@lru_cache(maxsize=1)
+def imitate_subs() -> tuple:
+    """Round 25: sub-formation stamps cut from Julius's filled example (+ horizontal mirrors that stay taught), biggest first."""
+    d = json.loads(Path(__file__).with_name("main_learned_r25_l1_filled_stamps.json").read_text())
+    out = []
+    for name, v in list(d.get("subs", {}).items()) + list(d.get("stamps", {}).items()):   # sub-formations, then his whole pieces (peaks included)
+        ids = np.array(v["ids"], np.int64)
+        out.append((name, ids))
+        try:
+            m = r13._mirror(ids)
+            if m.shape == ids.shape and not np.array_equal(m, ids) and is_taught(m) and not (windows2(m) - window_set()):
+                out.append((name + "_mirror", np.asarray(m, np.int64)))
+        except Exception:
+            pass
+    out.sort(key=lambda kv: -int((kv[1] != 0).sum()))
+    return tuple(out)
+
+
+def _place_subs25(out: np.ndarray, target: np.ndarray, subs, deadline) -> tuple:
+    """Round 25: fill the leftover mask with his sub-formation stamps, biggest that fits first, one empty cell between pieces,
+    never inside a pocket the pieces enclose. Position: the fit nearest the centre of the free mask."""
+    H, W = out.shape
+    S = 1
+    while S < H + 64 or S < W + 64:
+        S *= 2
+    placed = []
+    out = out.copy()
+    occ_f = {}
+    for nm, t in subs:
+        o = np.zeros((S, S))
+        o[:t.shape[0], :t.shape[1]] = (t != 0)
+        occ_f[nm] = (np.conj(np.fft.rfft2(o)), int((t != 0).sum()))
+    while time.time() < deadline:
+        occ = out != 0
+        free = target & ~(occ | grow._dilate1(occ)) & ~_pockets(out, 3)
+        if not free.any():
+            break
+        ys, xs = np.nonzero(free)
+        cy, cx = ys.mean(), xs.mean()
+        F = np.fft.rfft2(free.astype(float), s=(S, S))
+        done = False
+        for nm, t in subs:
+            cf, n = occ_f[nm]
+            cnt = np.fft.irfft2(F * cf, s=(S, S))[:H, :W]
+            h, w = t.shape
+            fit = np.abs(cnt - n) < 0.5
+            fit[H - h + 1:, :] = False
+            fit[:, W - w + 1:] = False
+            if not fit.any():
+                continue
+            fy, fx = np.nonzero(fit)
+            order = np.argsort((fy + h / 2 - cy) ** 2 + (fx + w / 2 - cx) ** 2)
+            for k in order[:5]:
+                y, x = int(fy[k]), int(fx[k])
+                cand = out.copy()
+                r13.stamp(cand, t, y, x)
+                if r13.min_violations(cand) or (r13.pairs(cand) - taught_pairs()):
+                    continue
+                out = cand
+                placed.append(dict(stamp=nm, y=y, x=x, cells=n))
+                done = True
+                break
+            if done:
+                break
+        if not done:
+            break
+    return out, placed
 
 
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
@@ -963,20 +1033,24 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
     if VERSION >= 24:   # round 24: no new piece inside a pocket the placed pieces' rims enclose (his empty bay)
         rem &= ~_pockets(out, 3)
     extra = None
-    if rem.any() and time.time() < deadline:
+    subs_placed = []
+    if VERSION >= 25:   # round 25: leftover mask is filled with sub-formation stamps from his example, not bare peaks
+        out, subs_placed = _place_subs25(out, target, imitate_subs(), deadline)
+    elif rem.any() and time.time() < deadline:
         extra = grow_multi(rem, node_limit=node_limit, imitate=False, deadline=deadline)
         e = extra["l1"]
         out[e != 0] = e[e != 0]
     v24 = {}
     if VERSION >= 24:
-        out, v24 = _post24(out, target, placed, stamps, deadline)
+        out, v24 = _post24(out, target, placed, stamps, deadline, keep_bay=VERSION < 25)
+        v24['sub_stamps_placed'] = len(subs_placed)
     covered = int(((out != 0) & target).sum())
     short = _shortfalls(target, out)
     for s_ in short:
         s_["why"] = _why_stopped(target, out, s_["bbox"])
     st_ = dict(target_cells=int(target.sum()), covered=covered, hidden=int(target.sum()) - covered, **v24,
                components=_components8(out), stray=int(((out != 0) & ~target).sum()), seeds=placed,
-               fallback_pieces=(extra["stats"]["seeds"] if extra else []), short_of_edge=short, timed_out=bool(time.time() > deadline))
+               fallback_pieces=(extra["stats"]["seeds"] if extra else subs_placed), short_of_edge=short, timed_out=bool(time.time() > deadline))
     return dict(l1=out, formations=[], patches=[], stats=st_, dropped=[])
 
 
