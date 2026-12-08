@@ -215,7 +215,7 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--joins", action="store_true", help="round 15: join/extend formations with his taught L/U join pieces")
     ap.add_argument("--mountain-seed", type=int, default=0, help="round 18: shifts the rect-body variant each formation uses (0 = as before)")
-    ap.add_argument("--learned-version", type=int, default=18, choices=(15, 16, 17, 18, 20, 21), help="round 20: learned pair/window set (18 = default, unchanged)")
+    ap.add_argument("--learned-version", type=int, default=18, choices=(15, 16, 17, 18, 20, 21, 23), help="round 20: learned pair/window set (18 = default, unchanged)")
     ap.add_argument("--multi-piece", action="store_true", help="round 21: allow several separate mountains per mask component (needs --joins; implies grow-from-center seeding)")
     ap.add_argument("--node-limit", type=int, default=20000, help="round 21: solver node limit per band for --multi-piece")
     ap.add_argument("--grow-from-center", action="store_true", help="round 19: seed one smallest mountain at the centre of mass of each mask component and expand it (needs --joins)")

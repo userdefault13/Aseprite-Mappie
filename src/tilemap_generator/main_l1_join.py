@@ -14,6 +14,7 @@ What is still uncovered is hidden (ground).
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -26,7 +27,8 @@ from . import main_r13 as r13
 JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross_joins.json", 17: "main_learned_r17_l1_plateau_fill.json",
          18: "main_learned_r18_l1_cross_to_rect.json",
          20: "main_learned_r20_l1_world100_edit.json",
-         21: "main_learned_r21_l1_plateau_open.json"}
+         21: "main_learned_r21_l1_plateau_open.json",
+         23: "main_learned_r21_l1_plateau_open.json"}   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -563,7 +565,7 @@ def grow_from_center(target: np.ndarray, node_limit: int = 300000) -> dict:
 
 
 def _expand_seed(comp: np.ndarray, seed: np.ndarray, sy: int, sx: int, blocked: np.ndarray, node_limit: int,
-                stop_R: int = 120) -> np.ndarray:
+                stop_R: int = 120, deadline=None) -> np.ndarray:
     """Expand ONE formation stamped at (sy, sx) outward inside `comp`, never entering `blocked` (other pieces plus a
     one-cell gap). Only the piece holding the seed is kept. Returns the grid of this piece alone."""
     H, W = comp.shape
@@ -573,6 +575,8 @@ def _expand_seed(comp: np.ndarray, seed: np.ndarray, sy: int, sx: int, blocked: 
     R = 4
     fails = 0
     while True:
+        if deadline is not None and time.time() > deadline:
+            break
         unc = allowed & (cur == 0)
         if not unc.any():
             break
@@ -631,12 +635,14 @@ def _label_components(m: np.ndarray) -> list:
     return sorted(out, key=lambda k: -int(k.sum()))
 
 
-def grow_multi(target: np.ndarray, node_limit: int = 20000, max_pieces: int = 12) -> dict:
+def grow_multi(target: np.ndarray, node_limit: int = 20000, max_pieces: int = 12, imitate: bool = True, deadline=None) -> dict:
     """Round 21 (Julius): separate mountains inside one mask area are fine. Grow-from-center first (one smallest
     mountain at the mask component's centre of mass, expanded outward). Then, while an uncovered region of the mask can
     still hold the smallest mountain, seed another smallest mountain at that region's own centre of mass and expand it.
     Pieces keep >= 1 empty cell between them, so they stay separate. Nothing is hardcoded from his layout."""
     target = np.asarray(target, bool)
+    if VERSION >= 23 and imitate:
+        return grow_imitate(target, node_limit=node_limit)
     H, W = target.shape
     from .main_world import _label
     lab, n = _label(target, True)
@@ -665,7 +671,7 @@ def grow_multi(target: np.ndarray, node_limit: int = 20000, max_pieces: int = 12
     for i in range(1, n + 1):
         comp = lab == i
         pieces = 0
-        while pieces < max_pieces:
+        while pieces < max_pieces and (deadline is None or time.time() < deadline):
             occ = out != 0
             blocked = grow._dilate1(occ) & ~occ if pieces else np.zeros((H, W), bool)
             blocked = blocked | occ
@@ -680,7 +686,7 @@ def grow_multi(target: np.ndarray, node_limit: int = 20000, max_pieces: int = 12
             if cand is None:
                 break
             sy, sx, com = cand
-            piece = _expand_seed(comp, seed, sy, sx, blocked, node_limit, stop_R=(120 if pieces == 0 else 24))
+            piece = _expand_seed(comp, seed, sy, sx, blocked, node_limit, stop_R=(120 if pieces == 0 else 24), deadline=deadline)
             if r13.min_violations(piece) or (r13.pairs(piece) - taught_pairs()):
                 break
             out[piece != 0] = piece[piece != 0]
@@ -694,6 +700,113 @@ def grow_multi(target: np.ndarray, node_limit: int = 20000, max_pieces: int = 12
     st = dict(target_cells=int(target.sum()), covered=covered, hidden=int(target.sum()) - covered,
               components=_components8(out), stray=int(((out != 0) & ~target).sum()), seeds=seeds, short_of_edge=short)
     return dict(l1=out, formations=[], patches=[], stats=st, dropped=[])
+
+
+_STAMP_ORIGIN: dict = {}
+
+
+@lru_cache(maxsize=1)
+def imitate_stamps() -> tuple:
+    """Round 23: Julius's hand-painted pieces as exact tile stamps (+ horizontal mirrors that stay fully taught)."""
+    d = json.loads(Path(__file__).with_name("main_learned_r23_l1_julius_stamps.json").read_text())
+    out = []
+    for name, v in sorted(d["stamps"].items(), key=lambda kv: -kv[1]["cells"]):
+        _STAMP_ORIGIN[name] = tuple(v["origin_in_window"])
+        _STAMP_ORIGIN[name + "_mirror"] = tuple(v["origin_in_window"])
+        ids = np.array(v["ids"], np.int64)
+        if is_taught(ids):
+            out.append((name, ids))
+        try:
+            m = r13._mirror(ids)
+            if m.shape == ids.shape and not np.array_equal(m, ids) and is_taught(m):
+                out.append((name + "_mirror", np.asarray(m, np.int64)))
+        except Exception:
+            pass
+    return tuple(out)
+
+
+def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
+    """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
+    shape fits (biggest first, one empty cell between pieces); a stamp that pokes out of the mask by a few cells is trimmed and
+    the trim re-solved with the taught windows. Whatever mask is left over is grown with the r21 multi-piece grower (plateau
+    fill is the last choice there). Nothing is placed unless every pair is taught and no min-size rule breaks."""
+    target = np.asarray(target, bool)
+    H, W = target.shape
+    deadline = time.time() + time_budget
+    out = np.zeros((H, W), np.int64)
+    placed = []
+    stamps = imitate_stamps()
+    tries = 0
+    used = set()
+    cands = []
+    for name, st in stamps:
+        h, w = st.shape
+        occm = st != 0
+        n = int(occm.sum())
+        for y in range(0, H - h + 1):
+            for x in range(0, W - w + 1):
+                inm = int((target[y:y + h, x:x + w] & occm).sum())
+                if inm == n or (n - inm <= 12 and inm >= 0.9 * n):
+                    oy, ox = _STAMP_ORIGIN.get(name, (0, 0))
+                    cands.append((inm, n - inm, name, y, x, n, abs(y - oy) + abs(x - ox)))
+    # biggest piece first; for each, the spot nearest where he painted it (the source map), then fewest trimmed cells
+    cands.sort(key=lambda c: (-c[5], c[6], c[1], c[2], c[3], c[4]))
+    byname = dict(stamps)
+    fails = {}
+    for inm, outn, name, y, x, _n, _d in cands:
+        if time.time() > deadline:
+            break
+        base = name.replace("_mirror", "")
+        if base in used:   # each of his pieces is stamped once per map (either orientation)
+            continue
+        st = byname[name]
+        h, w = st.shape
+        occ = out != 0
+        blocked = occ | grow._dilate1(occ)
+        if (blocked[y:y + h, x:x + w] & (st != 0)).any():
+            continue
+        grid = np.zeros((H, W), np.int64)
+        r13.stamp(grid, st, y, x)
+        if outn:
+            if fails.get(name, 0) >= max_repair_tries:
+                continue
+            bad = (grid != 0) & ~target
+            allow = target & ~blocked
+            r = None
+            for rad in (2, 4, 6, 8, 12):   # widen the re-solved band until the taught windows can close the trimmed edge
+                var = bad.copy()
+                for _ in range(rad):
+                    var = grow._dilate1(var)
+                var &= (target | bad) & ~blocked
+                r = fill_region(grid, var, allow, node_limit=node_limit, prefer=grid)
+                if r is not None and not ((r != 0) & ~target).any() and not r13.min_violations(r) and not (r13.pairs(r) - taught_pairs()):
+                    break
+                r = None
+            if r is None:
+                fails[name] = fails.get(name, 0) + 1
+                continue
+            grid = r
+        if r13.min_violations(grid) or (r13.pairs(grid) - taught_pairs()):
+            continue
+        out[grid != 0] = grid[grid != 0]
+        used.add(base)
+        placed.append(dict(stamp=name, y=int(y), x=int(x), cells=int((grid != 0).sum()), trimmed=int(outn)))
+    # leftover mask: r21 multi-piece grower, outside the stamped pieces and one empty cell around them
+    occ = out != 0
+    rem = target & ~(occ | grow._dilate1(occ))
+    extra = None
+    if rem.any() and time.time() < deadline:
+        extra = grow_multi(rem, node_limit=node_limit, imitate=False, deadline=deadline)
+        e = extra["l1"]
+        out[e != 0] = e[e != 0]
+    covered = int(((out != 0) & target).sum())
+    short = _shortfalls(target, out)
+    for s_ in short:
+        s_["why"] = _why_stopped(target, out, s_["bbox"])
+    st_ = dict(target_cells=int(target.sum()), covered=covered, hidden=int(target.sum()) - covered,
+               components=_components8(out), stray=int(((out != 0) & ~target).sum()), seeds=placed,
+               fallback_pieces=(extra["stats"]["seeds"] if extra else []), short_of_edge=short, timed_out=bool(time.time() > deadline))
+    return dict(l1=out, formations=[], patches=[], stats=st_, dropped=[])
 
 
 def _seed_component(r: np.ndarray, y: int, x: int) -> np.ndarray:
@@ -826,6 +939,9 @@ def window_set_static() -> frozenset:
 _FILL = (15, 16, 37, 38)
 
 
+_FILL23 = (15, 16, 37, 38)
+
+
 def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None, mask=None):
     """Re-tile the var cells of l1 (allow = may be non-zero) so every 2x2 window is one of his. Cells outside var are fixed.
     prefer: optional grid of preferred values (default l1).
@@ -857,7 +973,7 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
                     D[yy + 1, xx + 1, idx[v]] = True
                 else:
                     return None
-    if VERSION >= 21 and mask is not None:
+    if VERSION == 21 and mask is not None:
         pm = np.pad(np.asarray(mask, bool), 1)[y0:y1 + 2, x0:x1 + 2]   # (h+2, w+2) padded like D; outside the grid = outside the mask
         inner = pm[1:-1, 1:-1]
         outn = ~(pm[:-2, 1:-1] & pm[2:, 1:-1] & pm[1:-1, :-2] & pm[1:-1, 2:]) | ~inner
@@ -912,7 +1028,10 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
         c = best[1]
         opts = list(np.nonzero(D[c])[0])
         p = idx.get(int(PR[c[0] - 1, c[1] - 1]))
-        opts.sort(key=lambda i: (i != p, alpha[i] == 0, -freq[i], i))
+        if VERSION >= 23:  # round 23: plateau fill is the last choice (his edit: 18% plateau, the rest rim/body tiles)
+            opts.sort(key=lambda i: (i != p, alpha[i] == 0, alpha[i] in _FILL23, -freq[i], i))
+        else:
+            opts.sort(key=lambda i: (i != p, alpha[i] == 0, -freq[i], i))
         placed = False
         while opts and not placed:
             nodes += 1
