@@ -28,7 +28,8 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          18: "main_learned_r18_l1_cross_to_rect.json",
          20: "main_learned_r20_l1_world100_edit.json",
          21: "main_learned_r21_l1_plateau_open.json",
-         23: "main_learned_r21_l1_plateau_open.json"}   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         23: "main_learned_r21_l1_plateau_open.json",
+         24: "main_learned_r21_l1_plateau_open.json"}   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -725,7 +726,149 @@ def imitate_stamps() -> tuple:
     return tuple(out)
 
 
+def _zero_reach(blockmask: np.ndarray) -> np.ndarray:
+    """Cells not in blockmask that 4-connect to the grid border through cells not in blockmask."""
+    from collections import deque
+    H, W = blockmask.shape
+    seen = np.zeros((H, W), bool)
+    q = deque()
+    for y in range(H):
+        for x in range(W):
+            if (y in (0, H - 1) or x in (0, W - 1)) and not blockmask[y, x]:
+                seen[y, x] = True
+                q.append((y, x))
+    while q:
+        y, x = q.popleft()
+        for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            p, r = y + dy, x + dx
+            if 0 <= p < H and 0 <= r < W and not blockmask[p, r] and not seen[p, r]:
+                seen[p, r] = True
+                q.append((p, r))
+    return seen
+
+
+def _pockets(out: np.ndarray, k: int) -> np.ndarray:
+    """Empty cells that the pieces enclose once their gaps of up to 2k cells are closed (so a nearly closed bay counts)."""
+    occ = out != 0
+    d = occ.copy()
+    for _ in range(k):
+        d = grow._dilate1(d)
+    return (~occ) & ~_zero_reach(d)
+
+
+def _regions4(m: np.ndarray) -> list:
+    H, W = m.shape
+    seen = np.zeros((H, W), bool)
+    res = []
+    for y0, x0 in zip(*np.nonzero(m)):
+        if seen[y0, x0]:
+            continue
+        seen[y0, x0] = True
+        st = [(int(y0), int(x0))]
+        cells = []
+        while st:
+            y, x = st.pop()
+            cells.append((y, x))
+            for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                p, r = y + dy, x + dx
+                if 0 <= p < H and 0 <= r < W and m[p, r] and not seen[p, r]:
+                    seen[p, r] = True
+                    st.append((p, r))
+        res.append(cells)
+    return res
+
+
+def _bad_win(g: np.ndarray) -> set:
+    return windows2(g) - window_set()
+
+
+def _post24(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline) -> tuple:
+    """Round 24: (c) drop rimless plateau slivers and put his peak stamps in their place, (2) fill every enclosed region
+    (plateau tops, holes inside a piece) with the 15/16 checkerboard, 15 where y+x is even. A region that connects to the
+    outside grass is not enclosed. His own empty bay (a big enclosed hole inside a stamp placed exactly) is left as he drew it."""
+    H, W = out.shape
+    P = set(PLATEAU)
+    info = dict(slivers_removed=0, hills_replaced=0, enclosed_regions=0, enclosed_filled=0, enclosed_left_his_bay=0)
+    out = out.copy()
+    # (c) rimless slivers: an 8-connected piece made only of plateau tiles
+    removed = np.zeros((H, W), bool)
+    lab = _label_components(out != 0)
+    for comp in lab:
+        if set(int(v) for v in np.unique(out[comp])) <= P:
+            removed |= comp
+            out[comp] = 0
+            info["slivers_removed"] += 1
+    if removed.any():
+        peaks = [t for nm, t in stamps if nm in ("julius_piece_5", "julius_piece_6")] + [grow.fixed_templates()[grow.SMALLEST]]
+        zone = removed.copy()
+        for _ in range(3):
+            zone = grow._dilate1(zone)
+        for _ in range(6):
+            occ = out != 0
+            free = target & zone & ~(occ | grow._dilate1(occ)) & ~_pockets(out, 3)
+            best = None
+            ys, xs = np.nonzero(removed)
+            cy, cx = ys.mean(), xs.mean()
+            for t in peaks:
+                th, tw = t.shape
+                for y in range(0, H - th + 1):
+                    for x in range(0, W - tw + 1):
+                        if grow._fits(free, t, y, x):
+                            d = (y + th / 2 - cy) ** 2 + (x + tw / 2 - cx) ** 2
+                            if best is None or d < best[0]:
+                                best = (d, t, y, x)
+            if best is None:
+                break
+            _, t, y, x = best
+            cand = out.copy()
+            r13.stamp(cand, t, y, x)
+            if r13.min_violations(cand) or (r13.pairs(cand) - taught_pairs()):
+                break
+            out = cand
+            info["hills_replaced"] += 1
+            removed[y:y + t.shape[0], x:x + t.shape[1]] = False
+            zone[y:y + t.shape[0], x:x + t.shape[1]] = False
+    # (2) enclosed plateau tops / holes
+    reach = _zero_reach(out != 0)
+    enc = (out == 0) & ~reach
+    exact = [(p["y"], p["y"] + p["h"], p["x"], p["x"] + p["w"]) for p in placed if p.get("trimmed", 1) == 0]
+    base_bad = _bad_win(out)
+    for cells in sorted(_regions4(enc), key=len, reverse=True):
+        info["enclosed_regions"] += 1
+        ys = [c[0] for c in cells]
+        xs = [c[1] for c in cells]
+        if len(cells) >= 100 and any(a <= min(ys) and max(ys) < b and c <= min(xs) and max(xs) < d for a, b, c, d in exact):
+            info["enclosed_left_his_bay"] += 1
+            continue
+        if any(not target[y, x] for y, x in cells):
+            continue
+        chk = np.zeros((H, W), np.int64)
+        for y, x in cells:
+            chk[y, x] = 15 if (y + x) % 2 == 0 else 16
+        cand = np.where(chk != 0, chk, out)
+        ok = not r13.min_violations(cand) and not (r13.pairs(cand) - taught_pairs()) and _bad_win(cand) <= base_bad
+        if not ok:   # close the seam with taught windows: re-solve the region plus a one-cell ring of the rim around it
+            reg = chk != 0
+            for rad in (1, 2, 3, 4, 6):   # widen the ring of rim cells the taught windows may re-tile around the hole
+                v_ = reg.copy()
+                for _ in range(rad):
+                    v_ = grow._dilate1(v_)
+                var = v_ & ((out != 0) | reg)
+                r = fill_region(cand, var, var & (target | reg), node_limit=8000, prefer=cand, nonzero=reg)
+                if r is not None and all(r[y, x] != 0 for y, x in cells) and not ((r != 0) & ~target).any() \
+                        and not r13.min_violations(r) and not (r13.pairs(r) - taught_pairs()) and _bad_win(r) <= base_bad:
+                    cand, ok = r, True
+                    break
+        if ok:
+            out = cand
+            info["enclosed_filled"] += 1
+    reach = _zero_reach(out != 0)
+    info["enclosed_unfilled_cells"] = int(((out == 0) & ~reach).sum())
+    return out, info
+
+
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
+    max_repair_tries = 40 if VERSION >= 24 else max_repair_tries
     """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
     shape fits (biggest first, one empty cell between pieces); a stamp that pokes out of the mask by a few cells is trimmed and
     the trim re-solved with the taught windows. Whatever mask is left over is grown with the r21 multi-piece grower (plateau
@@ -773,15 +916,38 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
             bad = (grid != 0) & ~target
             allow = target & ~blocked
             r = None
-            for rad in (2, 4, 6, 8, 12):   # widen the re-solved band until the taught windows can close the trimmed edge
-                var = bad.copy()
-                for _ in range(rad):
-                    var = grow._dilate1(var)
-                var &= (target | bad) & ~blocked
-                r = fill_region(grid, var, allow, node_limit=node_limit, prefer=grid)
-                if r is not None and not ((r != 0) & ~target).any() and not r13.min_violations(r) and not (r13.pairs(r) - taught_pairs()):
-                    break
-                r = None
+            if VERSION >= 24:
+                # round 24: cut the stamp back by d cells around the poking-out part, then let the taught windows re-grow it
+                # (arm ends, rim runs, corners, peaks all come from his windows); keep only a single connected piece
+                for d in (0, 2, 4, 6, 8):
+                    cutm = bad.copy()
+                    for _ in range(d):
+                        cutm = grow._dilate1(cutm)
+                    g2 = np.where(cutm, 0, grid)
+                    for rad in (3, 5):
+                        var = cutm.copy()
+                        for _ in range(rad):
+                            var = grow._dilate1(var)
+                        var &= (target | bad) & ~blocked
+                        r = fill_region(g2, var, allow, node_limit=node_limit, prefer=grid)
+                        if r is not None and _components8(r) > 1:   # drop the stray bits the re-grow leaves, keep the main piece
+                            r = np.where(_label_components(r != 0)[0], r, 0)
+                        if (r is not None and not ((r != 0) & ~target).any() and not r13.min_violations(r)
+                                and not (r13.pairs(r) - taught_pairs()) and _components8(r) == 1 and int((r != 0).sum()) >= 0.6 * int((st != 0).sum())):
+                            break
+                        r = None
+                    if r is not None:
+                        break
+            if r is None:
+                for rad in (2, 4, 6, 8, 12):   # widen the re-solved band until the taught windows can close the trimmed edge
+                    var = bad.copy()
+                    for _ in range(rad):
+                        var = grow._dilate1(var)
+                    var &= (target | bad) & ~blocked
+                    r = fill_region(grid, var, allow, node_limit=node_limit, prefer=grid)
+                    if r is not None and not ((r != 0) & ~target).any() and not r13.min_violations(r) and not (r13.pairs(r) - taught_pairs()):
+                        break
+                    r = None
             if r is None:
                 fails[name] = fails.get(name, 0) + 1
                 continue
@@ -790,20 +956,25 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
             continue
         out[grid != 0] = grid[grid != 0]
         used.add(base)
-        placed.append(dict(stamp=name, y=int(y), x=int(x), cells=int((grid != 0).sum()), trimmed=int(outn)))
+        placed.append(dict(stamp=name, y=int(y), x=int(x), cells=int((grid != 0).sum()), trimmed=int(outn), h=int(h), w=int(w)))
     # leftover mask: r21 multi-piece grower, outside the stamped pieces and one empty cell around them
     occ = out != 0
     rem = target & ~(occ | grow._dilate1(occ))
+    if VERSION >= 24:   # round 24: no new piece inside a pocket the placed pieces' rims enclose (his empty bay)
+        rem &= ~_pockets(out, 3)
     extra = None
     if rem.any() and time.time() < deadline:
         extra = grow_multi(rem, node_limit=node_limit, imitate=False, deadline=deadline)
         e = extra["l1"]
         out[e != 0] = e[e != 0]
+    v24 = {}
+    if VERSION >= 24:
+        out, v24 = _post24(out, target, placed, stamps, deadline)
     covered = int(((out != 0) & target).sum())
     short = _shortfalls(target, out)
     for s_ in short:
         s_["why"] = _why_stopped(target, out, s_["bbox"])
-    st_ = dict(target_cells=int(target.sum()), covered=covered, hidden=int(target.sum()) - covered,
+    st_ = dict(target_cells=int(target.sum()), covered=covered, hidden=int(target.sum()) - covered, **v24,
                components=_components8(out), stray=int(((out != 0) & ~target).sum()), seeds=placed,
                fallback_pieces=(extra["stats"]["seeds"] if extra else []), short_of_edge=short, timed_out=bool(time.time() > deadline))
     return dict(l1=out, formations=[], patches=[], stats=st_, dropped=[])
@@ -942,7 +1113,7 @@ _FILL = (15, 16, 37, 38)
 _FILL23 = (15, 16, 37, 38)
 
 
-def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None, mask=None):
+def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: int = 6000, prefer=None, mask=None, nonzero=None):
     """Re-tile the var cells of l1 (allow = may be non-zero) so every 2x2 window is one of his. Cells outside var are fixed.
     prefer: optional grid of preferred values (default l1).
     mask: round 21 only (VERSION >= 21): the real mask; a plateau-fill tile (15/16/37/38) may not sit 4-adjacent to a cell
@@ -983,6 +1154,11 @@ def fill_region(l1: np.ndarray, var: np.ndarray, allow: np.ndarray, node_limit: 
                     for t in _FILL:
                         if t in idx:
                             D[yy + 1, xx + 1, idx[t]] = False
+    if nonzero is not None:   # round 24: these cells must end up as mountain (a plateau top may not stay empty)
+        for yy in range(h):
+            for xx in range(w):
+                if V[yy, xx] and nonzero[y0 + yy, x0 + xx]:
+                    D[yy + 1, xx + 1, idx[0]] = False
     vcells = [(yy + 1, xx + 1) for yy, xx in zip(*np.nonzero(V))]
     vset = set(vcells)
     blocks = {(cy + dy, cx + dx) for cy, cx in vcells for dy in (-1, 0) for dx in (-1, 0)}
