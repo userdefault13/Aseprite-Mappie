@@ -31,7 +31,9 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          23: "main_learned_r21_l1_plateau_open.json",
          24: "main_learned_r21_l1_plateau_open.json",
          25: "main_learned_r25_l1_filled_example.json",
-         26: "main_learned_r25_l1_filled_example.json"}   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         26: "main_learned_r25_l1_filled_example.json",
+         27: "main_learned_r25_l1_filled_example.json",
+         28: "main_learned_r25_l1_filled_example.json"}   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -47,6 +49,8 @@ def use_version(v: int) -> None:
     for f in (load_r15, taught_pairs, _tables, templates, strict_pairs, seam_pairs, _base_windows, _wmodel, imitate_stamps, imitate_subs):
         f.cache_clear()
 JOIN_MIN_GAIN = 6
+RULE2_PATH = None    # bool tile grid of path (Dirt) tiles: never overwritten, never part of a bridge
+RULE2_GRASS = None   # round 27 rule 2: bool tile grid of empty grass that is not path/trees/POI/water (set by main_mountain_world); None = no extra cells
 SEAM_R = 2
 NODE_LIMIT = 4000
 _DIRS = {"H": (0, 1), "V": (1, 0), "D": (1, 1), "A": (1, -1)}
@@ -967,6 +971,274 @@ def _grow_pieces26(out: np.ndarray, target: np.ndarray, frozen: np.ndarray, dead
     return out, grown
 
 
+def _bridge27(out: np.ndarray, target: np.ndarray, box: np.ndarray, deadline, node_limit: int) -> tuple:
+    """Round 27 steps 2-3: connect separate pieces into one range. For each pair of pieces (closest first, one-cell gaps first),
+    find the shortest corridor of free mask cells between them, force it to be mountain, and let the taught windows re-tile the
+    corridor plus a band of both pieces' rims. Kept only when the two pieces really merge and no rule breaks."""
+    out = out.copy()
+    merged = 0
+    tb = target & box
+    for _round in range(12):
+        if time.time() > deadline:
+            break
+        comps = _label_components(out != 0)
+        cand = []
+        for i in range(len(comps)):
+            d = comps[i].copy()
+            for k in range(1, 17):
+                d = grow._dilate1(d)
+                for j in range(i + 1, len(comps)):
+                    if (d & comps[j]).any() and not any(c[0] == i and c[1] == j for c in cand):
+                        cand.append((i, j, k))
+        cand.sort(key=lambda c: c[2])
+        did = False
+        for i, j, _k in cand:
+            if time.time() > deadline:
+                break
+            A, B = comps[i], comps[j]
+            if not ((grow._dilate1(A) | grow._dilate1(B)) & box).any() and not (A & box).any() and not (B & box).any():
+                continue
+            occ = out != 0
+            free = tb & ~occ
+            # shortest path of free cells (8-connected) from A's border to B's border
+            from collections import deque
+            nA = grow._dilate1(A) & free
+            nB = grow._dilate1(B) & free
+            prev = {}
+            q = deque()
+            for y, x in zip(*np.nonzero(nA)):
+                prev[(int(y), int(x))] = None
+                q.append((int(y), int(x)))
+            goal = None
+            while q:
+                y, x = q.popleft()
+                if nB[y, x]:
+                    goal = (y, x)
+                    break
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        p_ = (y + dy, x + dx)
+                        if 0 <= p_[0] < out.shape[0] and 0 <= p_[1] < out.shape[1] and free[p_] and p_ not in prev:
+                            prev[p_] = (y, x)
+                            q.append(p_)
+            if goal is None:
+                continue
+            path = np.zeros(out.shape, bool)
+            c = goal
+            while c is not None:
+                path[c] = True
+                c = prev[c]
+            others = np.zeros(out.shape, bool)
+            for k, cm in enumerate(comps):
+                if k not in (i, j):
+                    others |= cm
+            blockedo = grow._dilate1(others)
+            wide = grow._dilate1(grow._dilate1(path)) & tb & ~blockedo
+            for core in (wide, grow._dilate1(path) & tb & ~blockedo, path):
+                for kk in (2, 3, 4, 6, 8):
+                    var = core.copy()
+                    for _ in range(kk):
+                        var = grow._dilate1(var)
+                    var &= (tb | A | B) & ~blockedo & box
+                    allow = var & (tb | A | B)
+                    near = core.copy()
+                    for _ in range(max(1, kk - 1)):
+                        near = grow._dilate1(near)
+                    # the corridor becomes mountain; existing mountain away from the join stays mountain, near it the rims may be re-cut
+                    r = fill_region(out, var, allow, node_limit=node_limit, prefer=out, nonzero=(core | (occ & ~near)) & var)
+                    if r is None:
+                        continue
+                    for cm in _label_components(r != 0):   # drop loose bits the re-tiling leaves that touch no old piece
+                        if not (cm & occ).any():
+                            r = np.where(cm, 0, r)
+                    if ((r != 0) & ~target).any() or r13.min_violations(r) or (r13.pairs(r) - taught_pairs()):
+                        continue
+                    if int((r != 0).sum()) < int(occ.sum()) - 4:
+                        continue
+                    if len(_label_components(r != 0)) >= len(comps):
+                        continue
+                    out = r
+                    merged += 1
+                    did = True
+                    break
+                if did:
+                    break
+            if did:
+                break
+        if not did:
+            break
+    return out, merged
+
+
+def _build27(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline, node_limit: int, box: np.ndarray) -> tuple:
+    """Round 27 (Julius's build order, inside the crop box): 1 place a fitting preset formation, 2-3 extend/bridge it into the
+    existing mountain so the pieces become one range, 4 seal every hole the mountain surrounds with mountain tiles
+    (15/16 checkerboard plateau), 5 repeat until nothing more fits."""
+    info = dict(r27_rounds=0, r27_presets=0, r27_bridges=0, r27_holes_sealed=0, r27_holes_unsealed_cells=0, r27_pieces_added=[])
+    target = target.copy()
+    for _ in range(5):
+        if time.time() > deadline:
+            break
+        before = out.copy()
+        out, more = _place_subs25(out, target & box, imitate_subs(), deadline)
+        info["r27_presets"] += len(more)
+        info["r27_pieces_added"] += [m_["stamp"] for m_ in more]
+        g2 = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
+        out, nb = _bridge27(out, target | g2, box, deadline, node_limit)   # rule 2: any empty non-path grass may become mountain
+        info["r27_bridges"] += nb
+        target = target | ((out != 0) & g2)
+        enc = (out == 0) & ~_zero_reach(out != 0)   # a hole the mountain surrounds is mountain area, mask or not
+        target |= enc
+        out, pi = _post24(out, target, placed, stamps, deadline, keep_bay=False)
+        info["r27_holes_sealed"] += pi["enclosed_filled"]
+        info["r27_rounds"] += 1
+        if np.array_equal(before, out):
+            break
+    info["r27_holes_unsealed_cells"] = int(((out == 0) & ~_zero_reach(out != 0)).sum())
+    return out, info, target
+
+
+def _closing(m: np.ndarray, k: int) -> np.ndarray:
+    d = m.copy()
+    for _ in range(k):
+        d = grow._dilate1(d)
+    for _ in range(k):
+        d = ~grow._dilate1(~d)
+    return d
+
+
+def _straight_spans28(out: np.ndarray, ok: np.ndarray, comps: list, max_len: int = 12) -> list:
+    """Rule 3: straight horizontal/vertical runs of contiguous free cells between two different pieces. [(len, i, j, cells)]"""
+    H, W = out.shape
+    lab = np.full((H, W), -1)
+    for k, c in enumerate(comps):
+        lab[c] = k
+    res = {}
+    for y in range(H):
+        for x in range(W):
+            i = lab[y, x]
+            if i < 0:
+                continue
+            for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                cells = []
+                yy, xx = y + dy, x + dx
+                while 0 <= yy < H and 0 <= xx < W and ok[yy, xx] and out[yy, xx] == 0 and len(cells) <= max_len:
+                    cells.append((yy, xx))
+                    yy += dy
+                    xx += dx
+                if cells and 0 <= yy < H and 0 <= xx < W and lab[yy, xx] >= 0 and lab[yy, xx] != i:
+                    j = int(lab[yy, xx])
+                    key = (min(i, j), max(i, j))
+                    if key not in res or len(cells) < res[key][0]:
+                        res[key] = (len(cells), key[0], key[1], cells)
+    return sorted(res.values(), key=lambda r_: r_[0])
+
+
+def _bridge28(out: np.ndarray, target: np.ndarray, box: np.ndarray, deadline, node_limit: int, budget: int = 40) -> tuple:
+    """Rules 3 + 4 (+ rule 2 corridor fallback): merge separate pieces. A straight run of free non-path cells between two pieces becomes
+    a bridge 3 wide (rule 3); a 1-2 cell gap is never a single-tile thread: the grass around the bridge point is converted so the
+    segment reaches a 3-wide neck (rule 4, the smallest preset's 3x3 footprint). Re-tiled with the taught windows only."""
+    out = out.copy()
+    log = []
+    tb = target & box
+    tries = 0
+    for _round in range(10):
+        if time.time() > deadline or tries >= budget:
+            break
+        comps = _label_components(out != 0)
+        ok = tb & ~(out != 0)
+        spans = [(l, i, j, c, "rule3" if l > 2 else "rule4") for l, i, j, c in _straight_spans28(out, ok, comps)]
+        did = False
+        for glen, i, j, cells, kind in spans:
+            if time.time() > deadline or tries >= budget:
+                break
+            A, B = comps[i], comps[j]
+            line = np.zeros(out.shape, bool)
+            for c in cells:
+                line[c] = True
+            others = np.zeros(out.shape, bool)
+            for k, cm in enumerate(comps):
+                if k not in (i, j):
+                    others |= cm
+            blockedo = grow._dilate1(others)
+            occ = out != 0
+            neck = grow._dilate1(line) & tb & ~blockedo   # 3-wide neck, rule 4's 3x3 cap: at most 1 cell beyond the line each side
+            for core in (neck, line):
+                for kk in (3, 4, 6):
+                    tries += 1
+                    var = core.copy()
+                    for _ in range(kk):
+                        var = grow._dilate1(var)
+                    var &= (tb | A | B) & ~blockedo & box
+                    near = core.copy()
+                    for _ in range(max(1, kk - 1)):
+                        near = grow._dilate1(near)
+                    r = fill_region(out, var, var & (tb | A | B), node_limit=node_limit, prefer=out, nonzero=(core | (occ & ~near)) & var)
+                    if r is None:
+                        continue
+                    for cm in _label_components(r != 0):
+                        if not (cm & occ).any():
+                            r = np.where(cm, 0, r)
+                    if ((r != 0) & ~target).any() or r13.min_violations(r) or (r13.pairs(r) - taught_pairs()):
+                        continue
+                    rc = _label_components(r != 0)
+                    if int((r != 0).sum()) < int(occ.sum()) - 4 or len(rc) > len(comps) or not any((c_ & A).any() and (c_ & B).any() for c_ in rc):
+                        continue
+                    if RULE2_PATH is not None and RULE2_PATH.shape == r.shape and ((r != 0) & ~occ & RULE2_PATH).any():
+                        continue
+                    new = (r != 0) & ~occ
+                    log.append(dict(kind=kind, gap=glen, y=int(cells[0][0]), x=int(cells[0][1]), new_cells=int(new.sum()), newly_on_grass=int((new & ~_ORIG_TARGET[0]).sum()) if _ORIG_TARGET[0] is not None else None))
+                    out = r
+                    did = True
+                    break
+                if did:
+                    break
+            if did:
+                break
+        if not did:
+            break
+    return out, log
+
+
+_ORIG_TARGET = [None]
+
+
+def _build28(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline, node_limit: int, box: np.ndarray, frozen: np.ndarray) -> tuple:
+    """Round 28: his build order with all four rules, inside the crop box. Rule 2: any empty non-path grass may become mountain
+    (the red area is closed over tabs, notches and narrow bands of such grass); 1 presets; 2 extend (grow pieces); 3/4 bridge;
+    rule 1 seal every enclosed hole; repeat."""
+    info = dict(r28_rounds=0, r28_presets=0, r28_bridges=[], r28_holes_sealed=0, r28_rule2_cells_added=0, r28_pieces_added=[])
+    deadline = min(deadline, time.time() + 170)
+    g2 = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
+    path = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
+    _ORIG_TARGET[0] = target.copy()
+    target = target.copy()
+    ext = _closing(target | (out != 0), 2) & g2 & ~path & ~target & box   # rule 2
+    target |= ext
+    info["r28_rule2_cells_added"] = int(ext.sum())
+    for _ in range(4):
+        if time.time() > deadline:
+            break
+        before = out.copy()
+        out, more = _place_subs25(out, target & box, imitate_subs(), deadline)                       # build order 1
+        info["r28_presets"] += len(more)
+        info["r28_pieces_added"] += [m_["stamp"] for m_ in more]
+        out, _ = _grow_pieces26(out, (target & box) | (out != 0), frozen, min(deadline, time.time() + 40), node_limit)   # 2 extend
+        reach_t = target | g2   # rules 3/4: bridges may use any free non-path grass
+        out, lg = _bridge28(out, reach_t & ~path, box, deadline, node_limit)                      # 3
+        info["r28_bridges"] += lg
+        target = target | ((out != 0) & g2)
+        enc = (out == 0) & ~_zero_reach(out != 0)                                                  # 4 / rule 1
+        target |= enc
+        out, pi = _post24(out, target, placed, stamps, deadline, keep_bay=False)
+        info["r28_holes_sealed"] += pi["enclosed_filled"]
+        info["r28_rounds"] += 1
+        if np.array_equal(before, out):
+            break
+    info["r28_holes_unsealed_cells"] = int(((out == 0) & ~_zero_reach(out != 0)).sum())
+    return out, info, target
+
+
 def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float = 200.0, max_repair_tries: int = 200) -> dict:
     max_repair_tries = 40 if VERSION >= 24 else max_repair_tries
     """Round 23 (Julius t235u: learn from my example). Place his hand-painted pieces as exact stamps wherever the mask
@@ -1090,6 +1362,28 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
         out, v24 = _post24(out, target, placed, stamps, deadline, keep_bay=VERSION < 25)
         v24['sub_stamps_placed'] = len(subs_placed)
         v24['holes_added_to_mask'] = holes_added
+        if VERSION >= 28 and not exact26:
+            import os
+            bx = os.environ.get("MAPPIE_R27_BOX")
+            box = np.zeros((H, W), bool)
+            if bx:
+                a_, b_, c_, d_ = (int(v) for v in bx.split(","))
+                box[a_:b_, c_:d_] = True
+            else:
+                box[:] = True
+            out, i28, target = _build28(out, target, placed, stamps, deadline, node_limit, box, frozen)
+            v24.update(i28)
+        elif VERSION == 27 and not exact26:
+            import os
+            bx = os.environ.get("MAPPIE_R27_BOX")   # optional "y0,y1,x0,x1" tile box: build-order steps run only inside it
+            box = np.zeros((H, W), bool)
+            if bx:
+                a_, b_, c_, d_ = (int(v) for v in bx.split(","))
+                box[a_:b_, c_:d_] = True
+            else:
+                box[:] = True
+            out, i27, target = _build27(out, target, placed, stamps, deadline, node_limit, box)
+            v24.update(i27)
     covered = int(((out != 0) & target).sum())
     short = _shortfalls(target, out)
     for s_ in short:
