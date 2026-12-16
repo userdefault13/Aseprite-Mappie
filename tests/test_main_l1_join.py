@@ -83,6 +83,79 @@ def test_round17_plateau_fill_and_variants():
         assert not (~pad & ~out).any(), name
 
 
+def test_v36_fills_enclosed_hole_outside_red_mask():
+    """Rule 1 mask-or-not: a grass hole the mountain surrounds is filled at v36, left at v35."""
+    from tilemap_generator.main_l1_grow import SMALLEST, fixed_templates
+    seed = np.array(fixed_templates()[SMALLEST])
+    out = np.zeros((16, 14), np.int64)
+    r13.stamp(out, seed, 2, 2)
+    hole = np.zeros(out.shape, bool)
+    hole[5, 4:7] = True   # interior of the 7x6 stamp (row 3, plateau 52/57/58)
+    assert (out[hole] != 0).all()
+    out[hole] = 0
+    target = (out != 0)   # red mask is the rim only
+    placed, stamps = [], [(SMALLEST, seed)]
+    j.use_version(35)
+    a, ia = j._post24(out, target, placed, stamps, deadline=__import__("time").time() + 5, keep_bay=False)
+    j.use_version(36)
+    b, ib = j._post24(out, target, placed, stamps, deadline=__import__("time").time() + 5, keep_bay=False)
+    j.use_version(j.VERSION_DEFAULT)
+    assert (a[hole] == 0).all() and ia["enclosed_filled"] == 0
+    assert (b[hole] != 0).all() and ib["enclosed_filled"] == 1
+    assert not r13.min_violations(b) and not (r13.pairs(b) - j.taught_pairs())
+
+
+def test_v38_sample15_hills_windows_are_taught():
+    """Julius sample-15 seed518 mountain train windows/pairs load under --learned-version 38."""
+    from pathlib import Path
+    from tilemap_generator.ase_tilemap import read
+    from tilemap_generator import main_parts as mp
+    j.use_version(38)
+    d = j.load_r15()
+    assert d["version"] == 38
+    assert len(d["new_windows_r20"]["from_sample15_r38"]) == 44
+    assert len(d["new_windows_r20"]["mirror_sample15_r38"]) == 40
+    assert len(d["new_pairs_r38"]["from_his_mountain_layer"]) == 30
+    assert len(d["new_pairs_r38"]["mirror"]) == 30
+    wset = j.window_set()
+    for w in d["new_windows_r20"]["from_sample15_r38"]:
+        assert tuple(w) in wset
+    src = Path(__file__).resolve().parents[1] / "assets/reference/julius_sample15_mountain_train_2026-12-14.aseprite"
+    assert src.is_file()
+    mp.build_catalog(); r13.attach(mp.build_catalog())
+    g = read(src).tilemap("mountain")[0].ids
+    assert not (r13.pairs(g) - j.taught_pairs())
+    assert not r13.min_violations(g)
+    j.use_version(j.VERSION_DEFAULT)
+
+
+def test_v37_sample08_joins_are_taught():
+    """Julius's painted sample-08 joins (10→6 pieces) are fully taught at v37; v36 still rejects them."""
+    from pathlib import Path
+    from tilemap_generator.ase_tilemap import place_tilemap, read
+    src = Path(__file__).resolve().parents[1] / "assets/reference/julius_sample08_joins_2026-12-09.aseprite"
+    e = place_tilemap(read(src), "mountain")
+    j.use_version(36)
+    assert len(r13.pairs(e) - j.taught_pairs()) == 32
+    assert len(j.windows2(e) - j.window_set()) == 38
+    j.use_version(37)
+    d = j.load_r15()
+    try:
+        assert d["version"] == 37
+        assert d["source_r37_md5"] == "7857981c2f5a1bc7ff5311861de9a8bc"
+        assert len(d["new_pairs_r37"]["from_his_mountain_layer"]) == 32
+        assert len(d["new_pairs_r37"]["mirror"]) == 29
+        assert len(d["new_windows_r20"]["from_sample08_r37"]) == 38
+        assert len(d["new_windows_r20"]["mirror_sample08_r37"]) == 26
+        assert not (r13.pairs(e) - j.taught_pairs())
+        assert not (j.windows2(e) - j.window_set())
+        assert not r13.min_violations(e)
+        assert len(j._label_components(e != 0)) == 6
+        assert int(e[22, 15]) == 38 and int(e[44, 22]) == 15 and int(e[69, 29]) == 16
+    finally:
+        j.use_version(j.VERSION_DEFAULT)
+
+
 def test_round18_cross_to_rect_is_his_taught_and_filled_by_parity():
     t = j.templates()
     c, m = t["cross_to_rect_56x56"], t["cross_to_rect_56x56_mirror"]

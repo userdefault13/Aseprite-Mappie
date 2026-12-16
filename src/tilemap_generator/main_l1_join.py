@@ -40,7 +40,10 @@ JSONS = {15: "main_learned_r15_l1_LU_joins.json", 16: "main_learned_r16_l1_cross
          32: "main_learned_r32_l1_handbuild_east.json",
          33: "main_learned_r33_l1_filled_rules.json",
          34: "main_learned_r33_l1_filled_rules.json",
-         35: "main_learned_r33_l1_filled_rules.json"}   # round 35: same learned set; rules 1-8 per mountain region over the whole window   # round 34: same learned set as v33; + rule 8 (never drop walk-placed mountain)   # round 33: v31 + v4 windows as vocabulary; the form comes from rules 5-7 (_build33), never from stamping his tiles   # round 32: + windows from his v3 hand build with the east growth (a730f173)   # round 31: + windows/pairs learned from his hand-built bottom-left (46e873bc)   # round 26: same learned set as r25; enclosed-hole fill + piece growth   # round 23: same pairs/windows as r21 (his edit's windows are already in); stamps + weighting differ
+         35: "main_learned_r33_l1_filled_rules.json",
+         36: "main_learned_r33_l1_filled_rules.json",
+         37: "main_learned_r37_l1_sample08_joins.json",
+         38: "main_learned_r38_l1_sample15_hills.json"}   # round 38: v37 + sample15 seed518 I/U hand-mod windows/pairs; round 37: sample-08 joins
 VERSION = 18   # round 18: + cross with all 4 arms joined to rect bodies; r17: his plateau answers (18 holes = plateau, asymmetric variants kept, interiors = yellow checkerboard); r16: + his N-S / W-E cross (straight arms meeting faces, inside corners) and the completed compact join
 JSON_NAME = JSONS[VERSION]
 WIN18 = 24   # 24 -> 52.3% crop / 55.6% red box; 28 -> 52.5% / 53.9%; 32 -> 55.7% / 53.9% on the crop but the 70x90 test mask never finished (backtracking blow-up), so 24 stays
@@ -856,12 +859,13 @@ def _post24(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline,
         if keep_bay and len(cells) >= 100 and any(a <= min(ys) and max(ys) < b and c <= min(xs) and max(xs) < d for a, b, c, d in exact):
             info["enclosed_left_his_bay"] += 1
             continue
-        if any(not target[y, x] for y, x in cells):
+        if VERSION < 36 and any(not target[y, x] for y, x in cells):
             continue
         chk = np.zeros((H, W), np.int64)
         for y, x in cells:
             chk[y, x] = 15 if (y + x) % 2 == 0 else 16
         cand = np.where(chk != 0, chk, out)
+        allow = target | (chk != 0)   # v36 rule 1: a hole the mountain surrounds is mountain, red mask or not
         ok = not r13.min_violations(cand) and not (r13.pairs(cand) - taught_pairs()) and _bad_win(cand) <= base_bad
         if not ok:   # close the seam with taught windows: re-solve the region plus a one-cell ring of the rim around it
             reg = chk != 0
@@ -870,8 +874,8 @@ def _post24(out: np.ndarray, target: np.ndarray, placed: list, stamps, deadline,
                 for _ in range(rad):
                     v_ = grow._dilate1(v_)
                 var = v_ & ((out != 0) | reg)
-                r = fill_region(cand, var, var & (target | reg), node_limit=8000, prefer=cand, nonzero=reg)
-                if r is not None and all(r[y, x] != 0 for y, x in cells) and not ((r != 0) & ~target).any() \
+                r = fill_region(cand, var, var & allow, node_limit=8000, prefer=cand, nonzero=reg)
+                if r is not None and all(r[y, x] != 0 for y, x in cells) and not ((r != 0) & ~allow).any() \
                         and not r13.min_violations(r) and not (r13.pairs(r) - taught_pairs()) and _bad_win(r) <= base_bad:
                     cand, ok = r, True
                     break
@@ -1170,36 +1174,41 @@ def _bridge28(out: np.ndarray, target: np.ndarray, box: np.ndarray, deadline, no
             blockedo = grow._dilate1(others)
             occ = out != 0
             neck = grow._dilate1(line) & tb & ~blockedo   # 3-wide neck, rule 4's 3x3 cap: at most 1 cell beyond the line each side
-            for core in (neck, line):
-                for kk in (3, 4, 6):
-                    tries += 1
-                    var = core.copy()
-                    for _ in range(kk):
-                        var = grow._dilate1(var)
-                    var &= (tb | A | B) & ~blockedo & box
-                    near = core.copy()
-                    for _ in range(max(1, kk - 1)):
-                        near = grow._dilate1(near)
-                    r = fill_region(out, var, var & (tb | A | B), node_limit=node_limit, prefer=out, nonzero=(core | (occ & ~near)) & var)
-                    if r is None:
-                        continue
-                    for cm in _label_components(r != 0):
-                        if not (cm & occ).any():
-                            r = np.where(cm, 0, r)
-                    if ((r != 0) & ~target).any() or r13.min_violations(r) or (r13.pairs(r) - taught_pairs()):
-                        continue
-                    rc = _label_components(r != 0)
-                    if int((r != 0).sum()) < int(occ.sum()) - 4 or len(rc) > len(comps) or not any((c_ & A).any() and (c_ & B).any() for c_ in rc):
-                        continue
-                    if RULE2_PATH is not None and RULE2_PATH.shape == r.shape and ((r != 0) & ~occ & RULE2_PATH).any():
-                        continue
-                    new = (r != 0) & ~occ
-                    log.append(dict(kind=kind, gap=glen, y=int(cells[0][0]), x=int(cells[0][1]), new_cells=int(new.sum()), newly_on_grass=int((new & ~_ORIG_TARGET[0]).sum()) if _ORIG_TARGET[0] is not None else None))
-                    out = r
-                    did = True
-                    break
+            # v36: re-tile only the gap plus a 2-cell rim (the old 3–6 dilate re-solved both whole mountains and failed)
+            cores = [(line, 2), (neck, 2)] if VERSION >= 36 else []
+            cores += [(neck, 3), (neck, 4), (neck, 6), (line, 3)]
+            for core, kk in cores:
                 if did:
                     break
+                tries += 1
+                var = core.copy()
+                for _ in range(kk):
+                    var = grow._dilate1(var)
+                var &= (tb | A | B) & ~blockedo & box
+                if VERSION >= 36 and kk <= 2:
+                    var &= (A | B | line | neck)
+                near = core.copy()
+                for _ in range(max(1, kk - 1)):
+                    near = grow._dilate1(near)
+                nz = (core | occ) & var if (VERSION >= 36 and kk <= 2) else (core | (occ & ~near)) & var
+                r = fill_region(out, var, var & (tb | A | B), node_limit=node_limit, prefer=out, nonzero=nz)
+                if r is None:
+                    continue
+                for cm in _label_components(r != 0):
+                    if not (cm & occ).any():
+                        r = np.where(cm, 0, r)
+                if ((r != 0) & ~target).any() or r13.min_violations(r) or (r13.pairs(r) - taught_pairs()):
+                    continue
+                rc = _label_components(r != 0)
+                if int((r != 0).sum()) < int(occ.sum()) - 4 or len(rc) > len(comps) or not any((c_ & A).any() and (c_ & B).any() for c_ in rc):
+                    continue
+                if RULE2_PATH is not None and RULE2_PATH.shape == r.shape and ((r != 0) & ~occ & RULE2_PATH).any():
+                    continue
+                new = (r != 0) & ~occ
+                log.append(dict(kind=kind, gap=glen, y=int(cells[0][0]), x=int(cells[0][1]), new_cells=int(new.sum()), newly_on_grass=int((new & ~_ORIG_TARGET[0]).sum()) if _ORIG_TARGET[0] is not None else None))
+                out = r
+                did = True
+                break
             if did:
                 break
         if not did:
@@ -1837,6 +1846,14 @@ def grow_imitate(target: np.ndarray, node_limit: int = 4000, time_budget: float 
                     rest = ~box
                     out, i35f, _S35 = _build35(out, target, rest, g2_, p_, time.time() + float(os.environ.get("MAPPIE_R35_SECS", "300")), node_limit)
                     v24["r35_full_regions"] = i35f["r35_regions"]
+                if VERSION >= 36:   # r37 samples: 1-2 cell grass gaps still join when the silhouette solver fails; enclosed holes fill off-mask
+                    out, lg36 = _bridge28(out, (target | g2_) & ~p_, box, deadline, node_limit)
+                    v24["r36_bridges"] = lg36
+                    enc36 = (out == 0) & ~_zero_reach(out != 0)
+                    target = target | enc36
+                    out, pi36 = _post24(out, target, placed, stamps, deadline, keep_bay=False)
+                    v24["r36_holes_sealed"] = pi36["enclosed_filled"]
+                    v24["r36_holes_left"] = pi36["enclosed_unfilled_cells"]
             elif VERSION >= 30 and os.environ.get("MAPPIE_R30_JBOX", "") != "off":   # the peninsula join is tied to his dashed box in the y230 window
                 g2_ = RULE2_GRASS if (RULE2_GRASS is not None and RULE2_GRASS.shape == out.shape) else np.zeros(out.shape, bool)
                 p_ = RULE2_PATH if (RULE2_PATH is not None and RULE2_PATH.shape == out.shape) else np.zeros(out.shape, bool)
