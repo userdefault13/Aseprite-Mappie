@@ -43,6 +43,106 @@ def absolute_terrain_config(cfg_path, assets_root, out_path) -> Path:
     return Path(out_path)
 
 
+# GotchiCraft Tools/mappie/realm_skin.draw_paths — rounded sand roads on ASCII P.
+_PATH_CHARS = frozenset("P")
+_PATH_TILE = 16
+_PATH_CORNER = 5
+_PATH_LIGHT = (192, 0, 215)
+_PATH_FILL = (114, 0, 128)
+_PATH_DARK = (57, 0, 64)
+_PATH_RIM = (102, 19, 112)
+_PATH_EDGE = (16, 13, 62)
+_PATH_SIDES = ((-1, 0), (1, 0), (0, -1), (0, 1))
+
+
+def _path_hash(*xs: int) -> int:
+    """FNV-1a — same as GotchiCraft realm_skin._hash."""
+    h = 2166136261
+    for x in xs:
+        h = ((h ^ (x & 0xFFFFFFFF)) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def _path_rounded_mask(rows: list[str], corner: int = _PATH_CORNER):
+    """GotchiCraft realm_skin._rounded_mask for path cells."""
+    h = len(rows)
+    tile = _PATH_TILE
+
+    def inside(x: int, y: int) -> bool:
+        return 0 <= y < h and 0 <= x < len(rows[y]) and rows[y][x] in _PATH_CHARS
+
+    def covered(px: int, py: int) -> bool:
+        import math
+
+        cx, cy = px // tile, py // tile
+        lx, ly = px % tile, py % tile
+        here = inside(cx, cy)
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                ex = lx if sx < 0 else tile - 1 - lx
+                ey = ly if sy < 0 else tile - 1 - ly
+                if ex >= corner or ey >= corner:
+                    continue
+                side_x, side_y = inside(cx + sx, cy), inside(cx, cy + sy)
+                outside = math.hypot(corner - ex - 0.5, corner - ey - 0.5) > corner
+                if here and not side_x and not side_y and outside:
+                    if inside(cx + sx, cy + sy):
+                        continue
+                    return False
+                if not here and side_x and side_y and outside:
+                    return True
+        return here
+
+    return inside, covered
+
+
+def restamp_dirt1(imgs: dict, rows: list[str], dirt1_path: Path | None = None) -> dict:
+    """Replace Dirt with GotchiCraft draw_paths (rounded roads). dirt1_path unused."""
+    from PIL import Image
+
+    if not rows:
+        return imgs
+    tile = _PATH_TILE
+    aw = max(len(r) for r in rows)
+    ah = len(rows)
+    size = (aw * tile, ah * tile)
+    inside, covered = _path_rounded_mask(rows)
+    h = len(rows)
+    near = {
+        (x + dx, y + dy)
+        for y in range(h)
+        for x in range(len(rows[y]))
+        if inside(x, y)
+        for dx in (-1, 0, 1)
+        for dy in (-1, 0, 1)
+        if 0 <= x + dx < aw and 0 <= y + dy < h
+    }
+    im = Image.new("RGBA", size, (0, 0, 0, 0))
+    px = im.load()
+    for cx, cy in near:
+        for py in range(cy * tile, (cy + 1) * tile):
+            for qx in range(cx * tile, (cx + 1) * tile):
+                nbr = [covered(qx + dx, py + dy) for dx, dy in _PATH_SIDES]
+                if not covered(qx, py):
+                    if any(nbr):
+                        px[qx, py] = _PATH_EDGE + (255,)
+                    continue
+                if not all(nbr):
+                    px[qx, py] = _PATH_RIM + (255,)
+                    continue
+                far = [covered(qx + 2 * dx, py + 2 * dy) for dx, dy in _PATH_SIDES]
+                n = _path_hash(qx, py) % 100  # speckles; GC uses _hash(qx, py)
+                if not all(far) or n < 4:
+                    px[qx, py] = _PATH_DARK + (255,)
+                elif n < 9:
+                    px[qx, py] = _PATH_LIGHT + (255,)
+                else:
+                    px[qx, py] = _PATH_FILL + (255,)
+    out = dict(imgs)
+    out["Dirt"] = np.asarray(im)
+    return out
+
+
 def paint_layers(rows, cfg, code_root: Path, tmp: Path, seed: int) -> dict:
     from PIL import Image
     tmp.mkdir(parents=True, exist_ok=True)
@@ -2198,6 +2298,11 @@ def build(ascii_path, cfg_path, assets_root, out_dir, window=None, seed: int = 5
     with tempfile.TemporaryDirectory(prefix="mappie_r14_") as td:
         cfg = absolute_terrain_config(cfg_path, assets_root, Path(td) / "terrain.json")
         imgs = paint_layers(rows, cfg, code_root, Path(td) / "paint", seed)
+        # GotchiCraft dirt1 NESW on P cells (painter can scatter; restamp matches GC).
+        dirt1 = Path(assets_root) / "examples" / "dirt1.png"
+        if not dirt1.exists():
+            dirt1 = Path(assets_root) / "examples" / "dirt1.aseprite"
+        imgs = restamp_dirt1(imgs, rows, dirt1)
     terrain = quarter_cut(imgs, ((y0 - py0) * 16, (x0 - px0) * 16, h * 16, w * 16))
     target = np.kron(target16, np.ones((2, 2), np.int64)).astype(bool)
     # Widen narrow ridges toward the quieter flank so diag_rect stamps fit.
