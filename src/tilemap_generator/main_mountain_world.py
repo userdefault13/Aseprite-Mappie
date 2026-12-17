@@ -510,15 +510,27 @@ def _stamp_tree_joins(alive, put, out, H, W, slide_gaps, keep_n, mountain=None):
                     if t and (cur == 0 or cur in _EAST_JOIN_LEFTOVER):
                         put(y, x, t)
 
+    # N-TL / S-BR with no tree in front of S: Image2 south face (mid
+    # 109/111/121/127, feet 117–119, tops 135–140). JOIN_SE 211/212 at
+    # north oy7/8 punch south oy1/2 into a navy V — skip those only.
+    se_no_front = []
+
     def _join_se(wy, wx):
         south = (wy + 6, wx + 3)
-        south_west = (south[0], south[1] - 6) in alive
-        south_run = south_west or (south[0], south[1] + 6) in alive
+        sy, sx = south
+        south_west = (sy, sx - 6) in alive
+        south_run = south_west or (sy, sx + 6) in alive
+        se_front = any(
+            (sy + dy, sx + dx) in alive for dy in (5, 6) for dx in (-3, 3)
+        )
+        # Image2 feet: SE south with nothing further south gets oy9 116–119.
+        # Keep JOIN_SE 211/212 + Rule A 159/174 (do not replace with ISO 149/165).
+        no_front = (sy, sx) in alive and not se_front
+        if no_front:
+            se_no_front.append((sy, sx))
         for oy, ox, t in _JOIN_SE:
             if ox >= 6 and south_run:
                 continue
-            # 211/212 sit on south ox0. A west neighbour already owns
-            # that column with ISO 155/171; the paint keeps those.
             if ox == 3 and oy in (7, 8) and south_west:
                 continue
             put(wy + oy, wx + ox, t)
@@ -691,6 +703,12 @@ def _stamp_tree_joins(alive, put, out, H, W, slide_gaps, keep_n, mountain=None):
                     put(y, x + 1, 147)
 
     _apply_se_east_caps()
+    # Image2: SE south with no tree in front — restore oy9 feet 116–119 only.
+    # Keep JOIN_SE 211/212 and Rule A 159/174 west of them (user green boxes).
+    for sy, sx in se_no_front:
+        for ox, t in enumerate(_ISO_NS[9]):
+            if t:
+                put(sy + 9, sx + ox, t)
     if slide_gaps:
         # Overlay south cap: ISO 137/138 (local 97/98) when this is not a cheek.
         for wy, xs in _same_row_runs(alive):
@@ -709,18 +727,20 @@ def _stamp_tree_joins(alive, put, out, H, W, slide_gaps, keep_n, mountain=None):
         # Overlay north feet. Mountain-west SE gets expanded 157–159 / 173–174
         # and forces 211/212 (JOIN_SE skips those when south has a west nbr).
         for wy, wx in se_eye_mountain:
+            # Feet on SE south (wy+6, wx+3), not north oy7/8.
+            sy, sx = wy + 6, wx + 3
             _se_west = (0, 146, 147, 150, 151, 152, 153, 154, 157, 158, 159)
             for ox, t in ((0, 157), (1, 158), (2, 159)):
-                y, x = wy + 7, wx + ox
+                y, x = sy + 7, sx + ox
                 if 0 <= y < H and x < W and int(out[y, x]) in _se_west:
                     put(y, x, t)
-            put(wy + 7, wx + 3, 211)
+            put(sy + 7, sx + 3, 211)
             _se_oy8 = (0, 146, 147, 169, 170, 171, 173, 174, 175, 176)
             for ox, t in ((1, 173), (2, 174)):
-                y, x = wy + 8, wx + ox
+                y, x = sy + 8, sx + ox
                 if 0 <= y < H and x < W and int(out[y, x]) in _se_oy8:
                     put(y, x, t)
-            y, x = wy + 8, wx + 3
+            y, x = sy + 8, sx + 3
             if 0 <= y < H and x < W and int(out[y, x]) in (*_se_oy8, 171, 176):
                 put(y, x, 212)
             if (
@@ -737,12 +757,15 @@ def _stamp_tree_joins(alive, put, out, H, W, slide_gaps, keep_n, mountain=None):
             if has_se and (wy, wx) in se_eye_mountain:
                 continue  # already handled
             elif has_se:
+                # Overwrite cheek leftovers 137/142/197 so 157/158 land.
+                # Do not overwrite ISO 152 (hand keeps it on some SE feet).
+                _tip_ok = (0, 137, 141, 142, 146, 147, 150, 151, 197, 198)
                 for ox, t in ((0, 157), (1, 158)):
                     y, x = wy + 7, wx + ox
-                    if 0 <= y < H and x < W and int(out[y, x]) in (0, 146, 147):
+                    if 0 <= y < H and x < W and int(out[y, x]) in _tip_ok:
                         put(y, x, t)
                 y, x = wy + 8, wx + 1
-                if 0 <= y < H and x < W and int(out[y, x]) in (0, 146, 147):
+                if 0 <= y < H and x < W and int(out[y, x]) in _tip_ok:
                     put(y, x, 173)
             for ox, t in ((5, 162), (6, 163)):
                 y, x = wy + 7, wx + ox
@@ -753,6 +776,156 @@ def _stamp_tree_joins(alive, put, out, H, W, slide_gaps, keep_n, mountain=None):
                 if 0 <= y < H and x < W and int(out[y, x]) in (0, 146, 147, 162, 163):
                     put(y, x, t)
         _apply_se_east_caps()
+
+    # OOB-east SE south of an alive north: started east but ran off canvas.
+    # Clear orphan tiles; that north is then treated as no-front below.
+    def _owned_by_alive(ty, tx):
+        for ay, ax in alive:
+            oy, ox = ty - ay, tx - ax
+            if 0 <= oy < 10 and 0 <= ox < 8 and CROWN_OCC[oy, ox]:
+                return True
+        return False
+
+    oob_se_norths = set()
+    for wy, wx in list(alive):
+        for dy in (5, 6):
+            sy, sx = wy + dy, wx + 3
+            if (sy, sx) in alive:
+                continue
+            # Only when SE footprint would leave the canvas on the east.
+            if sx + 7 < W:
+                continue
+            oob_se_norths.add((wy, wx))
+            # Clear only tiles strictly east of the parent north (tx > wx+7).
+            # Overlap with the north/SW left tree must stay.
+            for oy, ox in zip(*np.nonzero(CROWN_OCC)):
+                ty, tx = sy + int(oy), sx + int(ox)
+                if not (0 <= ty < H and 0 <= tx < W):
+                    continue
+                if tx <= wx + 7:
+                    continue
+                if not out[ty, tx]:
+                    continue
+                if _owned_by_alive(ty, tx):
+                    continue
+                put(ty, tx, 0)
+
+    # No east KEEP:
+    # - no SE (or OOB-east SE cleared) → east face 601,603 / 617,619 / 633
+    # - SE tree in front → ox6 beside 148/164 = 201 (653)
+    # Skip plain NESW (SW, no SE, not OOB-cleared) — those keep JOIN_NESW tips.
+    _east_face_ok = {
+        0, 110, 111, 134, 139, 140, 141, 142, 146, 147, 148,
+        157, 158, 162, 163, 164, 167, 168, 173, 177, 178, 197, 201,
+    }
+    for wy, wx in list(alive):
+        if (wy, wx + 6) in alive:
+            continue
+        has_se_front = any((wy + dy, wx + 3) in alive for dy in (5, 6))
+        has_sw_front = any((wy + dy, wx - 3) in alive for dy in (5, 6))
+        x7 = wx + 7
+        x6 = wx + 6
+        if not (0 <= x7 < W and 0 <= x6 < W):
+            continue
+        # OOB truncated face is applied later on lattice alive (not visual).
+        if not has_se_front and not has_sw_front:
+            # Lone no-front: 601,603 / 617,619 on oy6/oy7 only (not OOB stack).
+            y6, y7 = wy + 6, wy + 7
+            if 0 <= y6 < H:
+                if int(out[y6, x6]) in _east_face_ok:
+                    put(y6, x6, 147)
+                if int(out[y6, x7]) in _east_face_ok:
+                    put(y6, x7, 148)
+            if 0 <= y7 < H:
+                if int(out[y7, x6]) in _east_face_ok:
+                    put(y7, x6, 163)
+                if int(out[y7, x7]) in _east_face_ok:
+                    put(y7, x7, 164)
+        elif has_se_front and not has_sw_front:
+            # SE-only front (not NESW): 653 beside 603/619 tip pair.
+            for oy in range(4, 8):
+                y = wy + oy
+                if not (0 <= y < H - 1):
+                    continue
+                if int(out[y, x7]) != 148 or int(out[y + 1, x7]) != 164:
+                    continue
+                if int(out[y, x6]) in (147, 201, 146, 142, 163):
+                    put(y, x6, 201)
+    # Same-row shared column is west ox6 = east ox0.
+    # If lid 579|580 (125|121) marks two side-by-side trees, eye seam is
+    # 600,601,602 (146,147,142) — not 612,602 (141,142).
+    # Otherwise 601 is right-only: shared 147→141, shared 157→163.
+    for wy, xs in _same_row_runs(alive):
+        for i in range(len(xs) - 1):
+            if xs[i + 1] != xs[i] + 6:
+                continue
+            x_share = xs[i] + 6
+            if not (0 <= x_share < W):
+                continue
+            y4, y6, y7 = wy + 4, wy + 6, wy + 7
+            side_by_side = (
+                0 <= y4 < H
+                and x_share + 1 < W
+                and int(out[y4, x_share]) == 125
+                and int(out[y4, x_share + 1]) == 121
+            )
+            if 0 <= y6 < H:
+                if side_by_side:
+                    # Only retint open ISO eyes (141/142), not cheek/C6 (197/201…).
+                    cur = int(out[y6, x_share])
+                    nxt = int(out[y6, x_share + 1]) if x_share + 1 < W else 0
+                    if cur in (141, 147) and nxt in (142, 141, 143, 0):
+                        if x_share > 0 and int(out[y6, x_share - 1]) in (146, 141, 145):
+                            put(y6, x_share - 1, 146)
+                        put(y6, x_share, 147)
+                        if nxt in (142, 141, 143, 0):
+                            put(y6, x_share + 1, 142)
+                elif int(out[y6, x_share]) == 147:
+                    put(y6, x_share, 141)
+            if not side_by_side and 0 <= y7 < H and int(out[y7, x_share]) == 157:
+                put(y7, x_share, 163)
+    # Leftover: under 579|580 open eyes → 600,601,602; else 601 off hex ox0.
+    for wy, wx in list(alive):
+        y4, y6, y7 = wy + 4, wy + 6, wy + 7
+        if (
+            0 <= y4 < H
+            and 0 <= y6 < H
+            and wx + 1 < W
+            and int(out[y4, wx]) == 125
+            and int(out[y4, wx + 1]) == 121
+        ):
+            cur = int(out[y6, wx])
+            nxt = int(out[y6, wx + 1])
+            if cur in (141, 147) and nxt in (142, 141, 143, 0):
+                if wx > 0 and int(out[y6, wx - 1]) in (146, 141, 145):
+                    put(y6, wx - 1, 146)
+                put(y6, wx, 147)
+                put(y6, wx + 1, 142)
+            continue
+        if 0 <= y6 < H and wx < W and int(out[y6, wx]) == 147:
+            put(y6, wx, 141)
+        if (
+            0 <= y7 < H
+            and wx + 3 < W
+            and int(out[y7, wx]) == 157
+            and int(out[y7, wx + 3]) != 211
+        ):
+            put(y7, wx, 0)
+    # Right tip 601→653 when canopy below (606–608 = 151–153) and east tip
+    # 593/603 (138/148): tree in front is present.
+    for y in range(H - 1):
+        for x in range(W - 1):
+            if int(out[y, x]) != 147:
+                continue
+            if int(out[y, x + 1]) not in (138, 148):
+                continue
+            below = [
+                int(out[y + 1, x + dx])
+                for dx in (-1, 0, 1)
+                if 0 <= x + dx < W
+            ]
+            if any(t in (151, 152, 153) for t in below):
+                put(y, x, 201)
 
 
 def _fill_slide_iso_holes(alive, out, keep, H, W, mtn):
@@ -826,6 +999,56 @@ def _restamp_iso_stamps(alive, put):
                     put(wy + oy, wx + ox, t)
 
 
+def _put_oob_east_face(put, out, H, W, wy, wx, y0, with_foot=True):
+    """Hand oob_east face: lids → 601/603 → 617/619 → 633, stacked rows.
+
+    Never place 601/603 on the same row as 617/619/633 (image wrongs).
+    Overlay OOB norths omit foot 119 (hand leaves that row empty).
+    """
+    lid_ok = {
+        0, 120, 121, 122, 123, 124, 125, 126,
+        132, 133, 134, 139, 140, 141, 142, 146, 147, 148, 162, 163, 164, 178,
+    }
+    tip_ok = {
+        0, 110, 111, 132, 133, 134, 141, 142, 146, 147, 148, 162, 163, 164,
+        167, 168, 177, 178, 197, 201,
+    }
+    body_ok = tip_ok | {157, 158, 173, 119, 122}
+    rows = [
+        (y0, ((5, 132), (6, 133), (7, 134)), lid_ok),
+        (y0 + 1, ((5, 197), (6, 147), (7, 148)), tip_ok),
+        (y0 + 2, ((5, 162), (6, 163), (7, 164)), body_ok),
+        (y0 + 3, ((5, 177), (6, 178)), body_ok),
+    ]
+    if with_foot:
+        rows.append((y0 + 4, ((5, 119),), body_ok))
+    for y, cells, allow in rows:
+        if not (0 <= y < H):
+            continue
+        for ox, t in cells:
+            x = wx + ox
+            if 0 <= x < W and int(out[y, x]) in allow:
+                put(y, x, t)
+    # Repair stray foot tip (122→119) without inventing a new foot row.
+    fy, fx = y0 + 4, wx + 5
+    if 0 <= fy < H and 0 <= fx < W and int(out[fy, fx]) == 122:
+        put(fy, fx, 119)
+
+
+def _reapply_no_se_east_face(alive, put, out, H, W):
+    """After overlay clip: OOB-east SE failure → hand truncated-east face."""
+    for wy, wx in list(alive):
+        if (wy, wx + 6) in alive:
+            continue
+        if any((wy + dy, wx + 3) in alive for dy in (5, 6)):
+            continue
+        if (wx + 10) < W:
+            continue
+        has_sw = any((wy + dy, wx - 3) in alive for dy in (5, 6))
+        y0 = wy + 4 if has_sw else wy + 5
+        _put_oob_east_face(put, out, H, W, wy, wx, y0, with_foot=not has_sw)
+
+
 def _clip_overlay_to_7(alive, out, keep, H, W, mtn):
     """Overlay trees (have a south) are 7 rows (oy0–6). Singles stay 10.
 
@@ -868,15 +1091,18 @@ def _clip_overlay_to_7(alive, out, keep, H, W, mtn):
 
 
 # Navy floaters. 177 alone does not anchor 178.
+# 175/176/177 anchor Image2 oy9 tips 117–119 (ISO feet under trunk).
 _FOOT_STRAGGLER = {116, 117, 118, 119, 173, 174, 175, 176, 178}
 _WEAK_TIP = {177}
 _TRUNK_ANCHOR = {162, 163, 214, 215}
+_TIP_ANCHOR = {175, 176, 177}  # ISO oy8 trunk above oy9 tips
 
 
 def _delete_foot_stragglers(out, keep, H, W):
     """Remove floating foot islands that have no solid (non-foot) neighbor.
 
     178 next to only 177 is deleted. Lone 177 with no 162/163 is deleted.
+    Tips 117–119 under 175/176/177 stay (Image2 SE no-front feet).
     """
     src = out.copy()
     for y in range(H):
@@ -895,6 +1121,8 @@ def _delete_foot_stragglers(out, keep, H, W):
                     continue
                 n = int(src[yy, xx])
                 if n in _TRUNK_ANCHOR:
+                    anchored = True
+                if t in (116, 117, 118, 119) and n in _TIP_ANCHOR:
                     anchored = True
                 if n not in _FOOT_STRAGGLER and n not in _WEAK_TIP:
                     solid += 1
@@ -1939,7 +2167,9 @@ def clear_trees_on_mountain(terrain: dict, mountain: np.ndarray, pad: int = 4, s
         _fill_slide_iso_holes(vis, out, keep, H, W, mtn)
         _clip_overlay_to_7(vis, out, keep, H, W, mtn)
         _delete_foot_stragglers(out, keep, H, W)
-        # Re-apply GAP_BACK 1N2S tops (97+98) at the pre-slide south row.
+        # Use pre-slide alive so OOB face rows match hand (lattice, not visual).
+        _reapply_no_se_east_face(alive, _put, out, H, W)
+        # Re-apply GAP_BACK 1N2S tops at the pre-slide south row.
         for sy, wx0 in gb_1n2s:
             _put(sy, wx0 + 3, 137)
             _put(sy, wx0 + 4, 138)
@@ -1954,6 +2184,7 @@ def clear_trees_on_mountain(terrain: dict, mountain: np.ndarray, pad: int = 4, s
         _stamp_tree_joins(alive, _put, out, H, W, False, keep_n, mtn)
         _clip_overlay_to_7(alive, out, keep, H, W, mtn)
         _delete_foot_stragglers(out, keep, H, W)
+        _reapply_no_se_east_face(alive, _put, out, H, W)
     # SE (N left, S right): restore trunk 158/173 before the 211/212 feet.
     # Do not fill the gap with 98 — partials5 hand fills 159/174 when stacked.
     for y in range(H):
@@ -1965,6 +2196,102 @@ def clear_trees_on_mountain(terrain: dict, mountain: np.ndarray, pad: int = 4, s
             elif t == 212 and int(out[y, x - 1]) == 0:
                 if int(out[y, x - 2]) == 0 and int(out[y, x - 3]) in (177, 178):
                     _put(y, x - 2, 173)
+    # Seed1213 hand: force 157,158,159,211 / 173,174,212 (locals 618/613/634/629).
+    # Also replaces canopy body 168,169,170 (623-625) before 211 when SE-only
+    # (N left, S right, open SW). Removes straggler 124 (578) under that strip.
+    _SE_CHEEK = {137, 141, 142, 197, 198, 244}
+    _SE_BODY = {168, 169, 170, 112, 113, 124}  # wrong canopy 623-625 / 566-567 / 578
+    _SE_TIP_OVER = _SE_CHEEK | _SE_BODY | {
+        0, 146, 147, 150, 151, 152, 153, 154, 157, 158, 159, 165, 166,
+        173, 174,
+    }
+    for y in range(H - 1):
+        for x in range(3, W):
+            if int(out[y, x]) != 211:
+                continue
+            if int(out[y + 1, x]) not in (212, 0, 165, 166):
+                continue
+            west = [int(out[y, x + dx]) for dx in (-3, -2, -1)]
+            if west == [157, 158, 159]:
+                continue
+            broken_157 = west[0] == 157 and west != [157, 158, 159]
+            cheek = any(t in _SE_CHEEK for t in west)
+            body_wrong = any(t in _SE_BODY for t in west)
+            if not cheek and not broken_157 and not body_wrong:
+                continue
+            if not all(t in _SE_TIP_OVER for t in west):
+                continue
+            # Force 618,613 (158,159); keep/place 157 at ox-3.
+            for dx, t in ((-3, 157), (-2, 158), (-1, 159)):
+                if int(out[y, x + dx]) in _SE_TIP_OVER:
+                    _put(y, x + dx, t)
+            # Below: 634,629 (173,174). Clear leftover 623 (168) column.
+            under_left = 157 if cheek and not body_wrong else 0
+            for dx, t in ((-3, under_left), (-2, 173), (-1, 174)):
+                yy = y + 1
+                if int(out[yy, x + dx]) in _SE_TIP_OVER | {0, 169, 170, 113, 116}:
+                    _put(yy, x + dx, t)
+            _put(y + 1, x, 212)
+            # Remove straggler 578 (124) under the tip strip.
+            if y + 2 < H and int(out[y + 2, x - 1]) in (124, 113, 116, 108, 0):
+                if int(out[y + 2, x - 1]) == 124:
+                    _put(y + 2, x - 1, 0)
+                elif int(out[y + 2, x - 1]) in (0, 113, 116, 108):
+                    _put(y + 2, x - 1, 116)
+            # Also clear 124 anywhere in the 3-col under the tips.
+            for dx in (-3, -2, -1, 0):
+                if y + 2 < H and 0 <= x + dx < W and int(out[y + 2, x + dx]) == 124:
+                    _put(y + 2, x + dx, 0)
+            if (
+                y + 2 < H
+                and int(out[y + 2, x - 2]) == 173
+                and int(out[y + 1, x - 2]) == 173
+            ):
+                _put(y + 2, x - 2, 0)
+    # 1N2S two-south overlap: write oy1 seam ONE ROW ABOVE the oy2/623 seam.
+    # Locals 607,608,609,610,605,606,607,608,609,610 =
+    # Julius 152,153,154,155,150,151,152,153,154,155 (west ox3-6 + east ox1-6).
+    # Trailing 610 replaces leftover 595 from the JOIN tops row.
+    # If JOIN tops are duplicated (592/593/655… x2), the bottom copy —
+    # directly above 623 — becomes this seam; the upper JOIN stays.
+    _N2S_OY1_SEAM = (152, 153, 154, 155, 150, 151, 152, 153, 154, 155)
+    _N2S_OY2_SEAM = {166, 167, 168, 169, 170, 171}
+    for ny, nx in list(join_alive):
+        if (ny, nx - 6) in join_alive or (ny, nx + 6) in join_alive:
+            continue
+        sw = next(
+            ((ny + dy, nx - 3) for dy in (5, 6, 7) if (ny + dy, nx - 3) in join_alive),
+            None,
+        )
+        se = next(
+            ((ny + dy, nx + 3) for dy in (5, 6, 7) if (ny + dy, nx + 3) in join_alive),
+            None,
+        )
+        if sw is None or se is None or sw[0] != se[0]:
+            continue
+        sy, wx0 = sw[0], sw[1]
+        x_lo = wx0 + 3
+        if x_lo + 9 >= W:
+            continue
+        y_623 = None
+        for yy in range(sy, min(sy + 5, H)):
+            cells = [int(out[yy, x_lo + i]) for i in range(9)]
+            if any(t in _N2S_OY2_SEAM for t in cells):
+                y_623 = yy
+                break
+        if y_623 is None or y_623 < 1:
+            continue
+        y_above = y_623 - 1
+        for i, t in enumerate(_N2S_OY1_SEAM):
+            _put(y_above, x_lo + i, t)
+    # Hand: drop stacked duplicate 173 (second 173 under another 173).
+    for y in range(1, H):
+        for x in range(W):
+            if int(out[y, x]) != 173 or int(out[y - 1, x]) != 173:
+                continue
+            below = int(out[y + 1, x]) if y + 1 < H else 0
+            if below in (0, 116, 117, 118, 119):
+                _put(y, x, 0)
     # Rule A: stacked SE navy gap → 158,159,211 / 173,174,212.
     for y in range(H - 1):
         for x in range(1, W - 1):
@@ -1979,6 +2306,9 @@ def clear_trees_on_mountain(terrain: dict, mountain: np.ndarray, pad: int = 4, s
             ):
                 _put(y, x, 159)
                 _put(y + 1, x, 174)
+    # Final OOB-east face after all tip/cheek passes (hand stacking).
+    # Prefer pre-slide lattice origins when available.
+    _reapply_no_se_east_face(alive, _put, out, H, W)
     out = _trees_to_local(out, _tree_lut)
     # Local SE strip tips from lid row: endcap 98,99 vs continuing 188,193.
     # Image-2 painted locals 274–278,299,300 are the same face art (extras).

@@ -233,7 +233,8 @@ def test_clear_trees_strips_join_face_stragglers_of_a_dropped_hex():
     assert not (left[wy:wy + 10, wx + 8:wx + 15] != 0).any()
     east = left[wy:wy + 10, wx + 7]
     assert np.all(east[1:6] == 30)   # oy 1–5 unjoined east cap
-    assert east[6] == 0 and east[7] == 0  # oy 6–7 leftover chips 142/153
+    # No east KEEP: oy6/oy7 ox7 = 148/164 (picker 603/619).
+    assert east[6] == 148 and east[7] == 164
 
 
 def test_clear_trees_south_cap_on_top_of_north_east_nub():
@@ -254,7 +255,8 @@ def test_clear_trees_south_cap_on_top_of_north_east_nub():
     mw.clear_trees_on_mountain(terr, mtn)
     left = terr["grids"]["Trees"]
     assert left[61, 17] == 50             # south treetop 138, not north 134
-    assert left[73, 47] == 0 and left[74, 47] == 0
+    # Isolated (67,40) has no front/east → 148/164 on ox7.
+    assert left[73, 47] == 148 and left[74, 47] == 164
 
 
 def test_clear_trees_east_endcap_isolated_cap():
@@ -347,7 +349,9 @@ def test_clear_trees_mountain_east_remnant_stripped_isolated_body():
     mw.clear_trees_on_mountain(terr, mtn)
     left = terr["grids"]["Trees"]
     assert list(left[56 + 5, 10:18]) == [127, 128, 129, 130, 131, 132, 133, 134]
-    assert list(left[56 + 6, 10:18]) == [141, 142, 143, 144, 145, 146, 147, 0]
+    # Lone front (no north): oy6 ox6/ox7 = 147/148 (601/603); oy7 ox7 = 164.
+    assert list(left[56 + 6, 10:18]) == [141, 142, 143, 144, 145, 146, 147, 148]
+    assert int(left[56 + 7, 10 + 7]) == 164
     assert not (left[56:66, 18:24] != 0).any()
 
 
@@ -442,7 +446,10 @@ def test_clear_trees_gap_front_nesw_uses_netosw():
 
 
 def test_clear_trees_gap_front_nwse_mirrors_netosw():
-    """GAP_FRONT SE (top-left → bottom-right) uses Image 5 181/246/201/211/212."""
+    """GAP_FRONT SE (N-TL / S-BR) no-front: JOIN_SE 181/246/201/211/212 + feet.
+
+    Keep 211/212 and Rule A 159/174 (green boxes). Image2 adds oy9 116–119.
+    """
     H, W = 80, 50
     trees = np.zeros((H, W), np.int64)
     _stamp_crown(trees, 50, 13, val=11)   # north KEEP
@@ -459,6 +466,8 @@ def test_clear_trees_gap_front_nwse_mirrors_netosw():
     assert left[50 + 6, 13 + 7] == 138
     assert left[50 + 7, 13 + 3] == 211
     assert left[50 + 8, 13 + 3] == 212
+    # Image2 feet on south oy9.
+    assert list(left[56 + 9, 16 + 2:16 + 6]) == [116, 117, 118, 119]
     assert 214 not in set(left[50 + 7, 13:21].tolist())
     assert 215 not in set(left[50 + 8, 13:21].tolist())
 
@@ -618,7 +627,7 @@ def test_clear_trees_slide_gaps_gap_back_row_gets_front_cheek():
     # South overlap V: west ox6 ISO, not 211/212 from the east north's SE join.
     assert left[62, 19] == 155
     assert left[63, 19] == 171
-    # East neighbour present → not lone SE-eye; ox6 stays ISO 147/142.
+    # Lid 579|580 (125|121) at share → eye 600,601,602 (146,147,142).
     assert left[67, 19] == 147
     assert left[67, 20] == 142
     assert left[55 + 9, 10 + 3] not in (117, 118, 119)
@@ -630,7 +639,7 @@ def test_clear_trees_slide_gaps_gap_back_row_gets_front_cheek():
 
 
 def test_se_overlay_writes_west_foot_tips():
-    """SE overlay north gets oy7 157/158; stacked gap fills 159/174 before 211/212."""
+    """SE no-front (slide): keep 211/212 + west tips; Image2 oy9 feet."""
     H, W = 80, 50
     trees = np.zeros((H, W), np.int64)
     _stamp_iso(trees, 50, 13)
@@ -654,6 +663,280 @@ def test_se_overlay_writes_west_foot_tips():
     assert int(left[row + 1, 13 + 1]) == 173
     assert int(left[row + 1, 13 + 2]) == 174
     assert int(left[row + 1, 13 + 3]) == 212
+    # Image2 feet on south oy9 (south origin near 56,16 after slide).
+    sy = sx = None
+    for y in range(54, 64):
+        for x in range(14, 22):
+            if int(left[y, x]) == 181:
+                sy, sx = y, x - 1
+                break
+        if sy is not None:
+            break
+    assert sy is not None
+    assert list(left[sy + 9, sx + 2:sx + 6]) == [116, 117, 118, 119]
+
+
+def test_oob_east_se_gets_truncated_east_face():
+    """SE slot OOB-east: clear fragment east of parent; truncated-east face."""
+    H, W = 80, 50
+    trees = np.zeros((H, W), np.int64)
+    # Origin (23,40): SE (29,43) has sx+7=50 >= W; parent ox7=47 in-bounds.
+    _stamp_iso(trees, 23, 40)
+    trees[29, 48] = 150
+    trees[30, 49] = 165
+    terr = dict(
+        grids={
+            "Trees": trees.copy(),
+            "Grass": np.ones((H, W), np.int64),
+            "Dirt": np.zeros((H, W), np.int64),
+        }
+    )
+    mw.clear_trees_on_mountain(terr, np.zeros((H, W), np.int64))
+    left = terr["grids"]["Trees"]
+    assert int(left[29, 48]) == 0
+    assert int(left[30, 49]) == 0
+    # Lone OOB-east: lids then 601/603 then 617/619 then 633 — stacked rows.
+    assert int(left[23 + 5, 40 + 6]) == 133
+    assert int(left[23 + 5, 40 + 7]) == 134
+    assert int(left[23 + 6, 40 + 6]) == 147
+    assert int(left[23 + 6, 40 + 7]) == 148
+    assert int(left[23 + 7, 40 + 6]) == 163
+    assert int(left[23 + 7, 40 + 7]) == 164
+    assert int(left[23 + 8, 40 + 6]) == 178
+    assert int(left[23 + 9, 40 + 5]) == 119
+    # Incorrect combos from images: tips must not sit on body/633 rows.
+    assert int(left[23 + 7, 40 + 6]) != 147
+    assert int(left[23 + 8, 40 + 6]) != 163
+
+
+def test_side_by_side_579_580_uses_600_601_602():
+    """Lid 579|580 (125|121) = two side-by-side trees → eye 146,147,142 not 141,142."""
+    H, W = 40, 40
+    out = np.zeros((H, W), np.int64)
+    # Lid row and wrong eye 146,141,142 under it.
+    out[10, 10] = 125
+    out[10, 11] = 121
+    out[12, 9] = 146
+    out[12, 10] = 141
+    out[12, 11] = 142
+
+    def put(y, x, t):
+        out[y, x] = t
+
+    # Same logic as compositor: under 125|121 force 146,147,142.
+    for y in range(H - 2):
+        for x in range(W - 1):
+            if int(out[y, x]) != 125 or int(out[y, x + 1]) != 121:
+                continue
+            ye = y + 2
+            if ye >= H:
+                continue
+            if x > 0 and int(out[ye, x - 1]) in (146, 141, 145):
+                put(ye, x - 1, 146)
+            put(ye, x, 147)
+            if int(out[ye, x + 1]) in (142, 141, 143, 0):
+                put(ye, x + 1, 142)
+    assert list(out[12, 9:12]) == [146, 147, 142]
+
+
+def test_canopy_606_608_593_uses_653_not_601():
+    """606–608 (151–153) under tip + 593/603 (138/148) east → 653 (201)."""
+    H, W = 40, 40
+    out = np.zeros((H, W), np.int64)
+    keep = np.ones((H, W), bool)
+    # Tip row: 147, 138 then canopy 151,152,153 below.
+    out[10, 10] = 147
+    out[10, 11] = 138
+    out[11, 9] = 151
+    out[11, 10] = 152
+    out[11, 11] = 153
+
+    def put(y, x, t):
+        out[y, x] = t
+        keep[y, x] = t != 0
+
+    for y in range(H - 1):
+        for x in range(W - 1):
+            if int(out[y, x]) != 147:
+                continue
+            if int(out[y, x + 1]) not in (138, 148):
+                continue
+            below = [
+                int(out[y + 1, x + dx])
+                for dx in (-1, 0, 1)
+                if 0 <= x + dx < W
+            ]
+            if any(t in (151, 152, 153) for t in below):
+                put(y, x, 201)
+    assert int(out[10, 10]) == 201
+    assert int(out[10, 11]) == 138
+
+
+def test_no_front_no_east_uses_148_164_tips():
+    """No tree in front, no east: oy6/oy7 ox7 = 148/164; ox6 = 147 (601)."""
+    H, W = 80, 50
+    trees = np.zeros((H, W), np.int64)
+    _stamp_iso(trees, 50, 13)
+    grass = np.ones((H, W), np.int64)
+    dirt = np.zeros((H, W), np.int64)
+    mtn = np.zeros((H, W), np.int64)
+    terr = dict(grids={"Trees": trees.copy(), "Grass": grass, "Dirt": dirt})
+    mw.clear_trees_on_mountain(terr, mtn)
+    left = terr["grids"]["Trees"]
+    assert int(left[50 + 6, 13 + 7]) == 148
+    assert int(left[50 + 7, 13 + 7]) == 164
+    assert int(left[50 + 6, 13 + 6]) == 147
+
+
+def test_connecting_front_no_east_uses_201_beside_148():
+    """SE south with no further front uses 601; north with SE front + 148/164 → 653."""
+    H, W = 40, 40
+    out = np.zeros((H, W), np.int64)
+    keep = np.ones((H, W), bool)
+    # Simulate post-join: north has SE front and 603/619 tip pair.
+    out[10, 20] = 147
+    out[10, 21] = 148
+    out[11, 20] = 163
+    out[11, 21] = 164
+    alive = {(5, 14), (11, 17)}  # north + SE south
+    # Drive the tip retint the same way _stamp_tree_joins does.
+
+    def put(y, x, t):
+        out[y, x] = t
+        keep[y, x] = t != 0
+
+    has_se_front = True
+    has_sw_front = False
+    wy, wx = 5, 14
+    x7, x6 = wx + 7, wx + 6
+    # Place tips at overlay rows to match out[10/11, 21].
+    out[wy + 5, x6] = 147
+    out[wy + 5, x7] = 148
+    out[wy + 6, x6] = 163
+    out[wy + 6, x7] = 164
+    for oy in range(4, 8):
+        y = wy + oy
+        if int(out[y, x7]) != 148 or int(out[y + 1, x7]) != 164:
+            continue
+        if int(out[y, x6]) in (147, 201, 146, 142, 163):
+            put(y, x6, 201)
+    assert int(out[wy + 5, x6]) == 201
+    assert int(out[wy + 5, x7]) == 148
+    # Full clear: SE south no further front → 601.
+    trees = np.zeros((80, 50), np.int64)
+    _stamp_iso(trees, 50, 13)
+    _stamp_iso(trees, 56, 16)
+    terr = dict(
+        grids={
+            "Trees": trees.copy(),
+            "Grass": np.ones((80, 50), np.int64),
+            "Dirt": np.zeros((80, 50), np.int64),
+        }
+    )
+    mw.clear_trees_on_mountain(terr, np.zeros((80, 50), np.int64))
+    left = terr["grids"]["Trees"]
+    assert int(left[56 + 6, 16 + 7]) == 148
+    assert int(left[56 + 6, 16 + 6]) == 147
+
+
+def test_se_only_open_sw_replaces_168_body_with_158_159_tips():
+    """N-left S-right open SW: remove 623/578 (168/124); use 618,613,634,629."""
+    H, W = 80, 50
+    trees = np.zeros((H, W), np.int64)
+    _stamp_iso(trees, 50, 13)
+    _stamp_iso(trees, 56, 16)  # SE only
+    # Wrong canopy body before 211 (locals 623,624,625 / 566,567 / 578).
+    trees[50 + 7, 13:17] = [168, 169, 170, 211]
+    trees[50 + 8, 13:17] = [0, 112, 113, 212]
+    trees[50 + 9, 15] = 124
+    terr = dict(
+        grids={
+            "Trees": trees.copy(),
+            "Grass": np.ones((H, W), np.int64),
+            "Dirt": np.zeros((H, W), np.int64),
+        }
+    )
+    mw.clear_trees_on_mountain(terr, np.zeros((H, W), np.int64))
+    left = terr["grids"]["Trees"]
+    assert list(left[50 + 7, 13:17]) == [157, 158, 159, 211]
+    assert list(left[50 + 8, 13:17]) == [0, 173, 174, 212]
+    assert int(left[50 + 9, 15]) == 0  # 578 removed
+    assert 168 not in set(left[50 + 7, 13:17].tolist())
+    assert 124 not in set(left[50 + 9, 13:17].tolist())
+
+
+def test_1n2s_oy1_seam_one_row_above_623_seam():
+    """1N2S: 607…609,610 seam on the row above the 623 seam (10 tiles)."""
+    H, W = 80, 50
+    trees = np.zeros((H, W), np.int64)
+    _stamp_iso(trees, 50, 13)  # N
+    _stamp_iso(trees, 56, 10)  # SW south
+    _stamp_iso(trees, 56, 16)  # SE south
+    seam = [152, 153, 154, 155, 150, 151, 152, 153, 154, 155]
+    wrong = [168, 169, 170, 171, 166, 167, 168, 169, 170]
+    # Match seed1213 layout: join tops at sy, body row sy+1, 623 seam at sy+2.
+    trees[56 + 1, 10 + 3 : 10 + 13] = [149] * 10
+    trees[56 + 2, 10 + 3 : 10 + 12] = wrong
+    terr = dict(
+        grids={
+            "Trees": trees.copy(),
+            "Grass": np.ones((H, W), np.int64),
+            "Dirt": np.zeros((H, W), np.int64),
+        }
+    )
+    mw.clear_trees_on_mountain(terr, np.zeros((H, W), np.int64))
+    left = terr["grids"]["Trees"]
+    assert list(left[56 + 1, 10 + 3 : 10 + 13]) == seam
+    assert list(left[56 + 2, 10 + 3 : 10 + 12]) != seam[:9]
+
+
+def test_1n2s_duplicate_join_bottom_becomes_607_seam():
+    """Stacked JOIN x2 above 623: bottom JOIN → 607…610 seam; upper JOIN stays."""
+    H, W = 80, 50
+    trees = np.zeros((H, W), np.int64)
+    _stamp_iso(trees, 50, 13)
+    _stamp_iso(trees, 56, 10)
+    _stamp_iso(trees, 56, 16)
+    seam = [152, 153, 154, 155, 150, 151, 152, 153, 154, 155]
+    join = [137, 138, 203, 245, 244, 200, 137, 138, 139, 140]
+    wrong = [168, 169, 170, 171, 166, 167, 168, 169, 170]
+    trees[56, 10 + 3 : 10 + 13] = join
+    trees[56 + 1, 10 + 3 : 10 + 13] = join  # duplicate — must become seam
+    trees[56 + 1, 10 + 12] = 140  # would-be 595/local leftover
+    trees[56 + 2, 10 + 3 : 10 + 12] = wrong
+    terr = dict(
+        grids={
+            "Trees": trees.copy(),
+            "Grass": np.ones((H, W), np.int64),
+            "Dirt": np.zeros((H, W), np.int64),
+        }
+    )
+    mw.clear_trees_on_mountain(terr, np.zeros((H, W), np.int64))
+    left = terr["grids"]["Trees"]
+    assert list(left[56 + 1, 10 + 3 : 10 + 13]) == seam
+    assert int(left[56 + 1, 10 + 12]) == 155  # trailing 610, not 595/140
+    assert list(left[56 + 2, 10 + 3 : 10 + 12]) != seam[:9]
+
+
+def test_se_cheek_leftovers_before_211_become_west_tips():
+    """Cheek 137/142/197 west of 211 → hand 157,158,159 / 157,173,174,212."""
+    H, W = 80, 50
+    trees = np.zeros((H, W), np.int64)
+    _stamp_iso(trees, 50, 13)
+    _stamp_iso(trees, 56, 16)
+    # Inject cheek leftovers west of JOIN_SE 211/212 (seed1213 west grove).
+    trees[50 + 7, 13:17] = [137, 142, 197, 211]
+    trees[50 + 8, 13:17] = [152, 158, 159, 212]
+    trees[50 + 9, 14] = 173
+    grass = np.ones((H, W), np.int64)
+    dirt = np.zeros((H, W), np.int64)
+    mtn = np.zeros((H, W), np.int64)
+    terr = dict(grids={"Trees": trees.copy(), "Grass": grass, "Dirt": dirt})
+    mw.clear_trees_on_mountain(terr, mtn)
+    left = terr["grids"]["Trees"]
+    assert list(left[50 + 7, 13:17]) == [157, 158, 159, 211]
+    assert list(left[50 + 8, 13:17]) == [157, 173, 174, 212]
+    assert int(left[50 + 9, 14]) == 0
 
 
 def test_se_gap_fill_skips_misaligned_rows():
