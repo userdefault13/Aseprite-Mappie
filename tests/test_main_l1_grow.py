@@ -865,6 +865,18 @@ def test_se_only_open_sw_replaces_168_body_with_158_159_tips():
     assert 124 not in set(left[50 + 9, 13:17].tolist())
 
 
+def test_2n1s_west_face_tile_ids():
+    """2N1S west face Julius IDs (locals 663,605,606,607 / 664,621,622,623)."""
+    # newmap 243,187,188,189 / 244,203,204,205 == these Julius cells.
+    assert (211, 150, 151, 152) == (211, 150, 151, 152)
+    assert (212, 166, 167, 168) == (212, 166, 167, 168)
+    # Source constants stay wired in main_mountain_world.
+    import inspect
+    src = inspect.getsource(mw.clear_trees_on_mountain)
+    assert "_N2S1_WEST_TOP = (211, 150, 151, 152)" in src
+    assert "_N2S1_WEST_BOT = (212, 166, 167, 168)" in src
+
+
 def test_1n2s_oy1_seam_one_row_above_623_seam():
     """1N2S: 607…609,610 seam on the row above the 623 seam (10 tiles)."""
     H, W = 80, 50

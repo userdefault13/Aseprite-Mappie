@@ -2284,6 +2284,43 @@ def clear_trees_on_mountain(terrain: dict, mountain: np.ndarray, pad: int = 4, s
         y_above = y_623 - 1
         for i, t in enumerate(_N2S_OY1_SEAM):
             _put(y_above, x_lo + i, t)
+    # 2N1S west face (dual top norths over one south only). Skip when the
+    # NW/NE hexes themselves have a north (1N-2Middles-1S): writing
+    # 211/150… there smashed west-middle canopy. Middles keep ISO
+    # 565,566,567,568 / 576,577,577,578,579 (Julius 111–114 / 122–125).
+    _N2S1_WEST_TOP = (211, 150, 151, 152)
+    _N2S1_WEST_BOT = (212, 166, 167, 168)
+
+    def _hex_has_north_alive(wy, wx):
+        return any(
+            (wy - dy, wx + dx) in join_alive
+            for dy in (5, 6, 7)
+            for dx in (-3, 0, 3)
+        )
+
+    for sy, sx in list(join_alive):
+        if (sy, sx - 6) in join_alive or (sy, sx + 6) in join_alive:
+            continue
+        nw = next(
+            ((sy - dy, sx - 3) for dy in (5, 6, 7) if (sy - dy, sx - 3) in join_alive),
+            None,
+        )
+        ne = next(
+            ((sy - dy, sx + 3) for dy in (5, 6, 7) if (sy - dy, sx + 3) in join_alive),
+            None,
+        )
+        if nw is None or ne is None or nw[0] != ne[0]:
+            continue
+        # 1N2M1S: middles have a north above — do not overwrite their body.
+        if _hex_has_north_alive(*nw) or _hex_has_north_alive(*ne):
+            continue
+        y_top, y_bot = sy - 3, sy - 2
+        if y_top < 0 or y_bot >= H or sx + 3 >= W:
+            continue
+        for i, t in enumerate(_N2S1_WEST_TOP):
+            _put(y_top, sx + i, t)
+        for i, t in enumerate(_N2S1_WEST_BOT):
+            _put(y_bot, sx + i, t)
     # Hand: drop stacked duplicate 173 (second 173 under another 173).
     for y in range(1, H):
         for x in range(W):
