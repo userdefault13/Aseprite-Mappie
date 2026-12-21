@@ -54,6 +54,16 @@ By default this also writes `maps/generated_map.legend.json` so you can convert
 immediately with `ascii_to_tilemap.py` or `tilemap-app map ...`.
 The generated legend maps both `G` and `.` to ground tile ID `1`.
 
+## Tree tile editor
+
+Click-edit tree stamps and the seed1213 MAP grid:
+
+```bash
+PYTHONPATH=src .venv-torch/bin/python tools/tree_tile_editor/server.py
+```
+
+Open http://127.0.0.1:8765/?cfg=MAP — see `tools/tree_tile_editor/README.md`.
+
 ## Quick Start
 
 ```bash

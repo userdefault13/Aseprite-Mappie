@@ -1,0 +1,12 @@
+{
+  "aseprite": "/Users/juliuswong/Desktop/trees_master_tilemap.aseprite",
+  "tileset_id": 1,
+  "single_origin_tile": [
+    0,
+    1
+  ],
+  "cel_xy": [
+    8,
+    16
+  ]
+}

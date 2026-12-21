@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""Interactive tree-tile grid editor: click a cell, pick a tile, save, reprint."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from flask import Flask, jsonify, render_template, request, send_from_directory
+
+ROOT = Path(__file__).resolve().parent
+REPO = ROOT.parents[1]  # Aseprite-Mappie worktree root
+STATIC = ROOT / "static"
+LEARNED = ROOT / "learned_remap.json"
+OUT = ROOT / "out"
+OUT.mkdir(exist_ok=True)
+COMPOSE_PNG = OUT / "compose.png"
+COMPOSE_PRINT = OUT / "compose_print.png"
+
+# 2x2 configs: N slot, S slot, (dy,dx) from N→S on hex lattice
+# TL(0,0) TR(0,6) / BL BR with SE=+3 SW=-3 south
+CONFIGS = {
+    "FOUR": {
+        "label": "TL TR / BL BR  (4 trees)",
+        "n_slot": "TL",
+        "s_slot": "BR",
+        "dy": 5,
+        "dx": 3,
+        "mode": "four",
+    },
+    "FOUR_GF": {
+        "label": "TL TR / BL BR  (4 trees GAP_FRONT)",
+        "n_slot": "TL",
+        "s_slot": "BR",
+        "dy": 6,
+        "dx": 3,
+        "mode": "four",
+    },
+
+    "TR_BL": {  # SW — user request
+        "label": "TR=N · BL=S  (SW)",
+        "n_slot": "TR",
+        "s_slot": "BL",
+        "dy": 5,
+        "dx": -3,
+    },
+    "TR_BL_GF": {
+        "label": "TR=N · BL=S  (SW GAP_FRONT)",
+        "n_slot": "TR",
+        "s_slot": "BL",
+        "dy": 6,
+        "dx": -3,
+    },
+    "TL_BR": {
+        "label": "TL=N · BR=S  (SE)",
+        "n_slot": "TL",
+        "s_slot": "BR",
+        "dy": 5,
+        "dx": 3,
+    },
+    "TL_BR_GF": {
+        "label": "TL=N · BR=S  (SE GAP_FRONT)",
+        "n_slot": "TL",
+        "s_slot": "BR",
+        "dy": 6,
+        "dx": 3,
+    },
+    "TR_BR": {
+        "label": "TR=N · BR=S  (right col)",
+        "n_slot": "TR",
+        "s_slot": "BR",
+        "dy": 5,
+        "dx": 0,
+    },
+    "MAP": {
+        "label": "seed1213 map · master stamps",
+        "n_slot": "TL",
+        "s_slot": "BR",
+        "dy": 5,
+        "dx": 3,
+        "mode": "map",
+    },
+}
+
+ROW_DX = 6
+HH, HW = 10, 8
+
+sys.path.insert(0, str(REPO / "src"))
+app = Flask(__name__, static_folder=str(STATIC), template_folder=str(ROOT / "templates"))
+
+
+def load_json(path: Path, default):
+    if path.exists():
+        return json.loads(path.read_text())
+    return default
+
+
+def save_json(path: Path, data) -> None:
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+def overrides_path(cfg: str) -> Path:
+    return ROOT / f"overrides_{cfg}.json"
+
+
+def slot_origin(slot: str, dy: int, dx: int):
+    """Return (oy, ox) of slot relative to TL=(0,0) for this N→S geometry."""
+    # Place N at its slot; S at N+(dy,dx); derive TL as top-left of the pair bbox
+    # Simpler: fix TL at (0,0), TR at (0,6), and place BL/BR from dy and SE/SW.
+    # For arbitrary N/S slots matching CONFIGS:
+    if slot == "TL":
+        return 0, 0
+    if slot == "TR":
+        return 0, ROW_DX
+    if slot == "BL":
+        # BL is SW of TR and south of TL: for SW config BL=TR+(dy,-3)=(dy,3)
+        # for SE config BL would be TL+(dy,0) if column — use N+S derived
+        return dy, ROW_DX + dx if dx < 0 else 0  # SW: (dy,3); rough
+    if slot == "BR":
+        return dy, ROW_DX if dx <= 0 else dx  # SE BR=(dy,3) when dx=3 from TL
+    return 0, 0
+
+
+def pair_origins(cfg: dict):
+    """N and S stamp origins in a canvas with pad; also empty slot boxes."""
+    dy, dx = cfg["dy"], cfg["dx"]
+    n_slot, s_slot = cfg["n_slot"], cfg["s_slot"]
+    # Place N at (0,0) locally, S at (dy,dx). Label by slot names.
+    # For 2x2 display, also compute TL/TR/BL/BR world positions relative to N.
+    # Map: put N at its lattice point, S at N+(dy,dx).
+    # Canvas: N origin (0,0), S (dy,dx) — then shift so min>=0.
+    ny_l, nx_l = 0, 0
+    sy_l, sx_l = dy, dx
+    # Empty corners of 2x2 relative to N's slot
+    # If N=TR, then TL is (0,-6), BR is (dy,0), BL is (dy,-3) when dx=-3...
+    slots = {"N": (ny_l, nx_l), "S": (sy_l, sx_l)}
+    if n_slot == "TR" and s_slot == "BL":
+        slots.update({"TL": (0, -ROW_DX), "TR": (0, 0), "BL": (dy, dx), "BR": (dy, 0)})
+    elif n_slot == "TL" and s_slot == "BR":
+        slots.update({"TL": (0, 0), "TR": (0, ROW_DX), "BL": (dy, 0), "BR": (dy, dx)})
+    elif n_slot == "TR" and s_slot == "BR":
+        slots.update({"TL": (0, -ROW_DX), "TR": (0, 0), "BL": (dy, -ROW_DX), "BR": (dy, 0)})
+    else:
+        slots.update({"TL": (0, 0), "TR": (0, ROW_DX), "BL": (dy, 0), "BR": (dy, dx)})
+    return slots, (ny_l, nx_l), (sy_l, sx_l)
+
+
+def map_grid():
+    """Full 120×120 restamped seed1213 Trees grid (click-edit)."""
+    data = load_json(STATIC / "map_grid.json", {"rows": 0, "cols": 0, "grid": []})
+    rows, cols = int(data.get("rows") or 0), int(data.get("cols") or 0)
+    grid = data.get("grid") or []
+    overrides = load_json(overrides_path("MAP"), {})
+    cells = []
+    for gy in range(rows):
+        row = grid[gy] if gy < len(grid) else []
+        for gx in range(cols):
+            tid = int(row[gx]) if gx < len(row) else 0
+            key = f"{gy},{gx}"
+            if key in overrides:
+                tid = int(overrides[key])
+            cells.append(
+                {
+                    "y": gy,
+                    "x": gx,
+                    "tid": tid,
+                    "owner": 1 if tid else 0,
+                    "role": "MAP",
+                    "oy": gy,
+                    "ox": gx,
+                    "slot": "MAP",
+                    "key": key,
+                }
+            )
+    return {
+        "cfg": "MAP",
+        "label": data.get("label") or CONFIGS["MAP"]["label"],
+        "n_slot": "MAP",
+        "s_slot": "MAP",
+        "rows": rows,
+        "cols": cols,
+        "ny": 0,
+        "nx": 0,
+        "sy": 0,
+        "sx": 0,
+        "dy": 0,
+        "dx": 0,
+        "HH": rows,
+        "HW": cols,
+        "cells": cells,
+        "overrides": overrides,
+        "slots": {"MAP": {"y": 0, "x": 0, "h": rows, "w": cols}},
+        "cell_px": 20,
+        "mode": "map",
+    }
+
+
+def base_grid(cfg_name: str = "FOUR"):
+    if cfg_name == "MAP" or CONFIGS.get(cfg_name, {}).get("mode") == "map":
+        return map_grid()
+    cfg = CONFIGS[cfg_name]
+    iso = load_json(STATIC / "iso_ns.json", [])
+    dy, dx = cfg["dy"], cfg["dx"]
+    slots, (ny_l, nx_l), (sy_l, sx_l) = pair_origins(cfg)
+    pad = 1
+    all_origins = list(slots.values()) + [(ny_l, nx_l), (sy_l, sx_l)]
+    min_y = min(o[0] for o in all_origins)
+    min_x = min(o[1] for o in all_origins)
+    max_y = max(o[0] for o in all_origins) + HH
+    max_x = max(o[1] for o in all_origins) + HW
+    rows = (max_y - min_y) + 2 * pad
+    cols = (max_x - min_x) + 2 * pad
+
+    def to_grid(oy, ox):
+        return pad + (oy - min_y), pad + (ox - min_x)
+
+    ny, nx = to_grid(ny_l, nx_l)
+    sy, sx = to_grid(sy_l, sx_l)
+
+    grid = [[0 for _ in range(cols)] for _ in range(rows)]
+    owner = [[0 for _ in range(cols)] for _ in range(rows)]
+
+    def stamp(oy0, ox0, stamp_ids, who):
+        for oy in range(HH):
+            for ox in range(HW):
+                tid = int(stamp_ids[oy][ox])
+                if tid <= 0:
+                    continue
+                grid[oy0 + oy][ox0 + ox] = tid
+                owner[oy0 + oy][ox0 + ox] = who
+
+    mode = cfg.get("mode", "pair")
+    # slot lattice for four-tree: TL(0,0) TR(0,6) BL(dy,3) BR(dy,9)
+    # pair modes keep N at (0,0), S at (dy,dx) via pair_origins
+    four_slots = None
+    if mode == "four":
+        four_slots = {
+            "TL": (0, 0),
+            "TR": (0, ROW_DX),
+            "BL": (dy, 3),
+            "BR": (dy, ROW_DX + 3),
+        }
+        # rebuild canvas bounds from four slots
+        min_y = min(o[0] for o in four_slots.values())
+        min_x = min(o[1] for o in four_slots.values())
+        max_y = max(o[0] for o in four_slots.values()) + HH
+        max_x = max(o[1] for o in four_slots.values()) + HW
+        rows = (max_y - min_y) + 2 * pad
+        cols = (max_x - min_x) + 2 * pad
+        def to_grid(oy, ox):
+            return pad + (oy - min_y), pad + (ox - min_x)
+        grid = [[0 for _ in range(cols)] for _ in range(rows)]
+        owner = [[0 for _ in range(cols)] for _ in range(rows)]
+        origins = {name: to_grid(oy, ox) for name, (oy, ox) in four_slots.items()}
+        ny, nx = origins["TL"]  # primary N for labels
+        sy, sx = origins["BR"]  # primary S
+        # stamp N row then S row (S on top)
+        for name, who in (("TL", 1), ("TR", 1), ("BL", 2), ("BR", 2)):
+            oy0, ox0 = origins[name]
+            stamp(oy0, ox0, iso, who)
+        def stamp_owner(gy, gx, painted):
+            # prefer S (2) on overlap
+            hits = []
+            for name, who in (("TL", 1), ("TR", 1), ("BL", 2), ("BR", 2)):
+                oy0, ox0 = origins[name]
+                if oy0 <= gy < oy0 + HH and ox0 <= gx < ox0 + HW:
+                    hits.append(who)
+            if 2 in hits:
+                return 2
+            if 1 in hits:
+                return 1
+            return painted
+        def role_for(gy, gx):
+            # pick owning stamp for oy/ox (S preferred)
+            for name, who in (("BR", 2), ("BL", 2), ("TR", 1), ("TL", 1)):
+                oy0, ox0 = origins[name]
+                if oy0 <= gy < oy0 + HH and ox0 <= gx < ox0 + HW:
+                    return name[0] if False else ("N" if who == 1 else "S"), gy - oy0, gx - ox0, who, name
+            return "empty", None, None, 0, None
+    else:
+        stamp(ny, nx, iso, 1)
+        stamp(sy, sx, iso, 2)
+
+        def in_n(gy, gx):
+            return ny <= gy < ny + HH and nx <= gx < nx + HW
+
+        def in_s(gy, gx):
+            return sy <= gy < sy + HH and sx <= gx < sx + HW
+
+        def stamp_owner(gy, gx, painted):
+            sn, ss = in_n(gy, gx), in_s(gy, gx)
+            if sn and ss:
+                return 2
+            if ss:
+                return 2
+            if sn:
+                return 1
+            return painted
+
+        def role_for(gy, gx):
+            who = stamp_owner(gy, gx, owner[gy][gx])
+            if who == 1:
+                return "N", gy - ny, gx - nx, 1, cfg["n_slot"]
+            if who == 2:
+                return "S", gy - sy, gx - sx, 2, cfg["s_slot"]
+            return "empty", None, None, 0, None
+
+    overrides = load_json(overrides_path(cfg_name), {})
+    for key, tid in overrides.items():
+        gy, gx = map(int, key.split(","))
+        if 0 <= gy < rows and 0 <= gx < cols:
+            grid[gy][gx] = int(tid)
+            who = stamp_owner(gy, gx, owner[gy][gx])
+            if who:
+                owner[gy][gx] = who
+
+    cells = []
+    for gy in range(rows):
+        for gx in range(cols):
+            role, oy, ox, who, slot_name = role_for(gy, gx)
+            # apply stamp_owner for painted ownership consistency
+            who = stamp_owner(gy, gx, owner[gy][gx]) if who == 0 else who
+            if who == 1 and role == "empty":
+                role, oy, ox = "N", gy - ny, gx - nx
+            elif who == 2 and role == "empty":
+                role, oy, ox = "S", gy - sy, gx - sx
+            tid = grid[gy][gx]
+            cells.append(
+                {
+                    "y": gy,
+                    "x": gx,
+                    "tid": tid,
+                    "owner": who,
+                    "role": role,
+                    "oy": oy,
+                    "ox": ox,
+                    "slot": slot_name,
+                    "key": f"{gy},{gx}",
+                }
+            )
+
+    slot_boxes = {}
+    if mode == "four" and four_slots is not None:
+        for name, (oy, ox) in four_slots.items():
+            gy, gx = to_grid(oy, ox)
+            slot_boxes[name] = {"y": gy, "x": gx, "h": HH, "w": HW}
+    else:
+        for name, (oy, ox) in slots.items():
+            gy, gx = to_grid(oy, ox)
+            slot_boxes[name] = {"y": gy, "x": gx, "h": HH, "w": HW}
+
+    return {
+        "cfg": cfg_name,
+        "label": cfg["label"],
+        "n_slot": cfg["n_slot"],
+        "s_slot": cfg["s_slot"],
+        "rows": rows,
+        "cols": cols,
+        "ny": ny,
+        "nx": nx,
+        "sy": sy,
+        "sx": sx,
+        "dy": dy,
+        "dx": dx,
+        "HH": HH,
+        "HW": HW,
+        "cells": cells,
+        "overrides": overrides,
+        "slots": slot_boxes,
+        "cell_px": 56,
+        "mode": mode,
+    }
+
+
+def render_compose_png(cfg_name: str = "FOUR") -> Path:
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    state = base_grid(cfg_name)
+    TW, scale = 8, (2 if state.get("mode") == "map" else 5)
+    rows, cols = state["rows"], state["cols"]
+    canvas = np.zeros((rows * TW, cols * TW, 4), dtype=np.uint8)
+    canvas[:] = (20, 24, 48, 255)
+
+    def blit(tid, py, px):
+        if tid <= 0:
+            return
+        p = STATIC / "tiles" / f"{tid}.png"
+        if not p.exists():
+            return
+        tile = np.asarray(Image.open(p).convert("RGBA"), dtype=np.float32)
+        a = tile[..., 3:4] / 255.0
+        dst = canvas[py : py + TW, px : px + TW].astype(np.float32)
+        out = tile * a + dst * (1.0 - a)
+        out[..., 3] = np.maximum(tile[..., 3], dst[..., 3])
+        canvas[py : py + TW, px : px + TW] = out.astype(np.uint8)
+
+    for c in state["cells"]:
+        blit(int(c["tid"]), c["y"] * TW, c["x"] * TW)
+
+    img = Image.fromarray(canvas, "RGBA").convert("RGB")
+    img = img.resize((img.width * scale, img.height * scale), Image.NEAREST)
+    draw = ImageDraw.Draw(img)
+    s = TW * scale
+    try:
+        font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 11)
+        font_title = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 18)
+    except Exception:
+        font = ImageFont.load_default()
+        font_title = font
+    for r in range(rows + 1):
+        draw.line([(0, r * s), (cols * s, r * s)], fill=(255, 255, 255), width=1)
+    for c in range(cols + 1):
+        draw.line([(c * s, 0), (c * s, rows * s)], fill=(255, 255, 255), width=1)
+
+    if state.get("mode") != "map":
+        ny, nx, sy, sx = state["ny"], state["nx"], state["sy"], state["sx"]
+        for oy0, ox0, col in ((ny, nx, (255, 0, 220)), (sy, sx, (0, 220, 255))):
+            x0, y0 = ox0 * s, oy0 * s
+            for t in range(2):
+                draw.rectangle([x0 - t, y0 - t, x0 + HW * s - 1 + t, y0 + HH * s - 1 + t], outline=col)
+
+    ov = set(state["overrides"].keys())
+    map_mode = state.get("mode") == "map"
+    for c in state["cells"]:
+        if map_mode and c["key"] not in ov:
+            continue
+        tid = int(c["tid"])
+        px, py = c["x"] * s + 2, c["y"] * s + 2
+        changed = c["key"] in ov
+        if tid == 0:
+            color = (90, 90, 110)
+        elif changed:
+            color = (0, 255, 120)
+        elif c["owner"] == 2:
+            color = (255, 255, 0)
+        else:
+            color = (255, 180, 255)
+        text = str(tid)
+        for ddx, ddy in ((-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)):
+            draw.text((px + ddx, py + ddy), text, fill=(0, 0, 0) if (ddx or ddy) else color, font=font)
+
+    margin_l, margin_t = 12, 40
+    sheet = Image.new("RGB", (img.width + margin_l * 2, img.height + margin_t + 24), (12, 12, 24))
+    sheet.paste(img, (margin_l, margin_t))
+    d = ImageDraw.Draw(sheet)
+    d.text((12, 10), f"{state['label']}  overrides={len(ov)}", fill=(240, 240, 240), font=font_title)
+    sheet.save(COMPOSE_PNG)
+    print_img = sheet.resize((sheet.width * 2, sheet.height * 2), Image.NEAREST)
+    print_img.save(COMPOSE_PRINT)
+    return COMPOSE_PRINT
+
+
+def learn_from_overrides(cfg_name: str = "FOUR") -> dict:
+    state = base_grid(cfg_name)
+    learned = {
+        "cfg": cfg_name,
+        "label": state["label"],
+        "n_remap": {},
+        "s_remap": {},
+        "raw_overrides": state["overrides"],
+    }
+    by_key = {c["key"]: c for c in state["cells"]}
+    for key, tid in state["overrides"].items():
+        c = by_key.get(key)
+        if not c or c["role"] not in ("N", "S") or c["oy"] is None:
+            continue
+        slot = "n_remap" if c["role"] == "N" else "s_remap"
+        learned[slot][f"{c['oy']},{c['ox']}"] = int(tid)
+    out = ROOT / f"learned_{cfg_name}.json"
+    save_json(out, learned)
+    save_json(LEARNED, learned)
+    return learned
+
+
+@app.get("/")
+def index():
+    default = request.args.get("cfg") or "FOUR"
+    if default not in CONFIGS:
+        default = "FOUR"
+    return render_template("index.html", configs=CONFIGS, default_cfg=default)
+
+
+@app.get("/api/configs")
+def api_configs():
+    return jsonify(CONFIGS)
+
+
+@app.get("/api/grid")
+def api_grid():
+    cfg = request.args.get("cfg", "FOUR")
+    if cfg not in CONFIGS:
+        return jsonify({"error": f"unknown cfg {cfg}"}), 400
+    return jsonify(base_grid(cfg))
+
+
+@app.get("/api/tiles")
+def api_tiles():
+    return jsonify(load_json(STATIC / "tiles_meta.json", {"tile_ids": []}))
+
+
+@app.post("/api/override")
+def api_override():
+    data = request.get_json(force=True)
+    cfg = data.get("cfg", "FOUR")
+    key = data["key"]
+    tid = int(data["tid"])
+    path = overrides_path(cfg)
+    overrides = load_json(path, {})
+    if tid < 0:
+        overrides.pop(key, None)
+    else:
+        overrides[key] = tid
+    save_json(path, overrides)
+    return jsonify({"ok": True, "overrides": overrides})
+
+
+@app.post("/api/clear")
+def api_clear():
+    data = request.get_json(force=True) if request.is_json else {}
+    cfg = data.get("cfg", "FOUR")
+    save_json(overrides_path(cfg), {})
+    return jsonify({"ok": True})
+
+
+@app.post("/api/learn_reprint")
+def api_learn_reprint():
+    data = request.get_json(force=True) if request.is_json else {}
+    cfg = data.get("cfg", "FOUR")
+    do_print = bool(data.get("print", True))
+    learned = learn_from_overrides(cfg)
+    path = render_compose_png(cfg)
+    subprocess.run(["open", "-a", "Preview", str(COMPOSE_PNG)], check=False)
+    job = None
+    if do_print:
+        r = subprocess.run(
+            [
+                "lp", "-d", "HP_ENVY_Photo_6200_series",
+                "-o", "fit-to-page", "-o", "media=Letter", "-o", "ColorModel=RGB",
+                str(path),
+            ],
+            capture_output=True, text=True,
+        )
+        job = (r.stdout or r.stderr or "").strip()
+    return jsonify({"ok": True, "learned": learned, "png": str(COMPOSE_PNG), "print": job})
+
+
+@app.get("/tiles/<path:name>")
+def tiles(name: str):
+    return send_from_directory(STATIC / "tiles", name)
+
+
+def main():
+    for name in CONFIGS:
+        p = overrides_path(name)
+        if not p.exists():
+            save_json(p, {})
+    port = int(__import__("os").environ.get("PORT", "8765"))
+    print(f"Tree tile editor → http://127.0.0.1:{port}  (tools/tree_tile_editor)")
+    print(f"  MAP grid: {STATIC / 'map_grid.json'}")
+    app.run(host="127.0.0.1", port=port, debug=False)
+
+
+if __name__ == "__main__":
+    main()

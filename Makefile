@@ -57,7 +57,7 @@ endif
 MAP_PAINT_OUT ?= build/map.aseprite
 TILE_SIZE ?= 16
 
-.PHONY: help map-gen aseprite-check tileset-init tileset-terrain tileset-edit tileset-export map-paint map-build map-build-validated map-export pipeline extension-build
+.PHONY: help map-gen aseprite-check tileset-init tileset-terrain tileset-edit tileset-export map-paint map-build map-build-validated map-export pipeline extension-build tree-editor
 
 help:
 	@echo "Targets:"
@@ -162,3 +162,6 @@ extension-build:
 	@echo "Built build/export-tiles-metadata.aseprite-extension"
 
 pipeline: aseprite-check tileset-init tileset-export map-build-validated
+
+tree-editor:
+	PYTHONPATH=src $(PYTHON) tools/tree_tile_editor/server.py

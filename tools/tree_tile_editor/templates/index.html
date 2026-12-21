@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Tree tile editor — 2×2</title>
+  <style>
+    :root {
+      --bg: #0c0c18;
+      --panel: #16162a;
+      --cell: #1e1e36;
+      --fg: #eee;
+      --muted: #9aa;
+      --n: #ff00dc;
+      --s: #00dcff;
+      --edit: #00ff88;
+      --accent: #7af;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font: 14px/1.4 system-ui, sans-serif;
+      background: var(--bg); color: var(--fg);
+      display: flex; flex-direction: column; min-height: 100vh;
+    }
+    header {
+      padding: 12px 16px; background: var(--panel);
+      border-bottom: 1px solid #333;
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+    }
+    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    header .hint { color: var(--muted); font-size: 13px; }
+    button, select {
+      background: #2a2a48; color: var(--fg); border: 1px solid #555;
+      border-radius: 6px; padding: 6px 12px; cursor: pointer;
+    }
+    button.primary { background: #245; border-color: var(--accent); }
+    button.danger { background: #422; border-color: #a55; }
+    button:hover { filter: brightness(1.15); }
+    main { display: flex; flex: 1; min-height: 0; }
+    #grid-wrap {
+      flex: 1; overflow: auto; padding: 16px;
+      display: flex; justify-content: center; align-items: flex-start;
+    }
+    #grid {
+      display: grid;
+      gap: 0;
+      border: 2px solid #444;
+      background: #141428;
+    }
+    .cell {
+      width: var(--cell-px, 56px); height: var(--cell-px, 56px); position: relative;
+      border: 1px solid #3a3a55; background: var(--cell);
+      cursor: pointer; image-rendering: pixelated;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+    }
+    body.map-mode .cell .tid { font-size: 8px; }
+    body.map-mode .cell .meta { display: none; }
+    body.map-mode .cell img { width: calc(var(--cell-px) - 4px); height: calc(var(--cell-px) - 4px); }
+    .cell:hover { outline: 2px solid var(--accent); z-index: 2; }
+    .cell.n { box-shadow: inset 0 0 0 2px var(--n); }
+    .cell.s { box-shadow: inset 0 0 0 2px var(--s); }
+    .cell.ns { box-shadow: inset 0 0 0 2px #fff; }
+    .cell.edited { outline: 2px solid var(--edit); z-index: 1; }
+    .cell img { width: 32px; height: 32px; image-rendering: pixelated; }
+    .cell .tid {
+      font: 10px/1 Menlo, monospace; color: #ff6;
+      text-shadow: 0 0 2px #000, 0 0 2px #000;
+      position: absolute; left: 2px; top: 2px;
+    }
+    .cell.edited .tid { color: var(--edit); }
+    .cell .meta {
+      font: 9px/1 Menlo, monospace; color: #889;
+      position: absolute; right: 2px; bottom: 2px;
+    }
+    aside {
+      width: 320px; background: var(--panel); border-left: 1px solid #333;
+      padding: 12px; overflow: auto;
+    }
+    aside h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    #overrides { font: 12px/1.5 Menlo, monospace; white-space: pre-wrap; color: #cfc; }
+    /* modal */
+    #modal {
+      display: none; position: fixed; inset: 0; background: rgba(0,0,0,.65);
+      z-index: 50; align-items: center; justify-content: center;
+    }
+    #modal.open { display: flex; }
+    .modal-card {
+      background: #1a1a30; border: 1px solid #555; border-radius: 10px;
+      width: min(720px, 94vw); max-height: 86vh; display: flex; flex-direction: column;
+      box-shadow: 0 12px 40px #000a;
+    }
+    .modal-card header {
+      border: 0; border-bottom: 1px solid #333; border-radius: 10px 10px 0 0;
+    }
+    .modal-body { padding: 12px; overflow: auto; flex: 1; }
+    #search {
+      width: 100%; padding: 10px 12px; border-radius: 6px; border: 1px solid #555;
+      background: #101020; color: var(--fg); font: 16px Menlo, monospace; margin-bottom: 10px;
+    }
+    #tile-list {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 6px;
+    }
+    .tile-opt {
+      background: #12122a; border: 1px solid #444; border-radius: 6px;
+      padding: 6px; cursor: pointer; text-align: center;
+    }
+    .tile-opt:hover, .tile-opt.sel { border-color: var(--accent); background: #1c2a44; }
+    .tile-opt img { width: 40px; height: 40px; image-rendering: pixelated; }
+    .tile-opt .n { font: 11px Menlo, monospace; color: #ddd; }
+    .modal-actions { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #333; }
+    .legend span { margin-right: 12px; }
+    .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Tree tile editor</h1>
+    <span class="hint">Click a cell → search/pick tile → Save. Top canopy stays unless you change it.</span>
+    <label>Config
+      <select id="cfg">
+        <option value="MAP">seed1213 map · master stamps</option>
+        <option value="FOUR">TL TR / BL BR (4 trees dy=5)</option>
+        <option value="FOUR_GF">TL TR / BL BR (4 trees dy=6)</option>
+        <option value="TR_BL">TR=N · BL=S (SW dy=5)</option>
+        <option value="TR_BL_GF">TR=N · BL=S (SW dy=6)</option>
+        <option value="TL_BR">TL=N · BR=S (SE dy=5)</option>
+        <option value="TL_BR_GF">TL=N · BR=S (SE dy=6)</option>
+        <option value="TR_BR">TR=N · BR=S (right col)</option>
+      </select>
+    </label>
+    <button class="primary" id="btn-learn">Learn &amp; Reprint</button>
+    <button id="btn-preview">Preview only</button>
+    <button class="danger" id="btn-clear">Clear edits</button>
+    <span class="legend">
+      <span><i class="swatch" style="background:var(--n)"></i>N TL</span>
+      <span><i class="swatch" style="background:var(--s)"></i>S BR</span>
+      <span><i class="swatch" style="background:var(--edit)"></i>edited</span>
+    </span>
+  </header>
+  <main>
+    <div id="grid-wrap"><div id="grid"></div></div>
+    <aside>
+      <h2>Saved overrides</h2>
+      <div id="overrides">(none)</div>
+      <h2 style="margin-top:16px">Learned remap</h2>
+      <div id="learned" class="hint">Save edits, then Learn &amp; Reprint.</div>
+    </aside>
+  </main>
+
+  <div id="modal">
+    <div class="modal-card">
+      <header>
+        <h1 id="modal-title">Change tile</h1>
+        <button type="button" id="modal-close">Close</button>
+      </header>
+      <div class="modal-body">
+        <input id="search" type="text" placeholder="Type tile number… (e.g. 186)" autocomplete="off" />
+        <div id="tile-list"></div>
+      </div>
+      <div class="modal-actions">
+        <button class="primary" id="btn-apply" disabled>Apply selected</button>
+        <button id="btn-clear-cell">Revert cell</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let state = null;
+    let tileIds = [];
+    let activeKey = null;
+    let selectedTid = null;
+
+    const gridEl = document.getElementById('grid');
+    const overridesEl = document.getElementById('overrides');
+    const learnedEl = document.getElementById('learned');
+    const modal = document.getElementById('modal');
+    const search = document.getElementById('search');
+    const tileList = document.getElementById('tile-list');
+    const btnApply = document.getElementById('btn-apply');
+
+    function cfgName() {
+      const q = new URLSearchParams(location.search).get('cfg');
+      const sel = document.getElementById('cfg');
+      if (q && [...sel.options].some(o => o.value === q) && !sel.dataset.applied) {
+        sel.value = q;
+        sel.dataset.applied = '1';
+      }
+      return sel.value;
+    }
+
+    async function loadTiles() {
+      const r = await fetch('/api/tiles');
+      const j = await r.json();
+      tileIds = j.tile_ids || [];
+    }
+
+    async function loadGrid() {
+      const r = await fetch(`/api/grid?cfg=${encodeURIComponent(cfgName())}`);
+      state = await r.json();
+      document.querySelector('header h1').textContent = 'Tree tile editor — ' + (state.label || cfgName());
+      renderGrid();
+      renderOverrides();
+    }
+
+    function renderOverrides() {
+      const ov = state.overrides || {};
+      const keys = Object.keys(ov);
+      overridesEl.textContent = keys.length
+        ? keys.map(k => {
+            const c = state.cells.find(x => x.key === k);
+            const where = c && c.oy != null ? `${c.role} oy${c.oy} ox${c.ox}` : k;
+            return `${where}  (${k})  →  ${ov[k]}`;
+          }).join('\n')
+        : '(none)';
+    }
+
+    function renderGrid() {
+      const px = state.cell_px || 56;
+      const isMap = state.mode === 'map' || state.cfg === 'MAP';
+      document.body.classList.toggle('map-mode', isMap);
+      document.body.style.setProperty('--cell-px', px + 'px');
+      gridEl.innerHTML = '';
+      const ov = state.overrides || {};
+      const own = {};
+      for (const c of state.cells) own[c.key] = c.owner;
+
+      if (isMap) {
+        gridEl.style.display = 'block';
+        gridEl.style.position = 'relative';
+        gridEl.style.width = (state.cols * px) + 'px';
+        gridEl.style.height = (state.rows * px) + 'px';
+        gridEl.style.gridTemplateColumns = '';
+        gridEl.onclick = (e) => {
+          if (e.target !== gridEl) return;
+          const r = gridEl.getBoundingClientRect();
+          const gx = Math.floor((e.clientX - r.left) / px);
+          const gy = Math.floor((e.clientY - r.top) / px);
+          if (gx < 0 || gy < 0 || gx >= state.cols || gy >= state.rows) return;
+          const c = state.cells.find(x => x.y === gy && x.x === gx);
+          if (c) openModal(c);
+        };
+      } else {
+        gridEl.style.display = 'grid';
+        gridEl.style.position = '';
+        gridEl.style.width = '';
+        gridEl.style.height = '';
+        gridEl.style.gridTemplateColumns = `repeat(${state.cols}, ${px}px)`;
+        gridEl.onclick = null;
+      }
+
+      for (const c of state.cells) {
+        if (isMap && c.tid <= 0 && ov[c.key] == null) continue;
+        const div = document.createElement('div');
+        div.className = 'cell';
+        if (isMap) {
+          div.style.position = 'absolute';
+          div.style.left = (c.x * px) + 'px';
+          div.style.top = (c.y * px) + 'px';
+        }
+        if (c.owner === 1) div.classList.add('n');
+        if (c.owner === 2) div.classList.add('s');
+        if (ov[c.key] != null) div.classList.add('edited');
+        if (c.tid > 0) {
+          const img = document.createElement('img');
+          img.src = `/tiles/${c.tid}.png`;
+          img.alt = String(c.tid);
+          div.appendChild(img);
+        }
+        const tid = document.createElement('span');
+        tid.className = 'tid';
+        tid.textContent = c.tid;
+        div.appendChild(tid);
+        if (!isMap && c.oy != null) {
+          const meta = document.createElement('span');
+          meta.className = 'meta';
+          meta.textContent = `${c.role}${c.oy},${c.ox}`;
+          div.appendChild(meta);
+        }
+        div.title = `${c.role || '·'} grid(${c.y},${c.x}) tid=${c.tid}` +
+          (c.oy != null ? ` stamp oy${c.oy} ox${c.ox}` : '');
+        div.addEventListener('click', (e) => { e.stopPropagation(); openModal(c); });
+        gridEl.appendChild(div);
+      }
+    }
+
+    function openModal(c) {
+      activeKey = c.key;
+      selectedTid = c.tid;
+      document.getElementById('modal-title').textContent =
+        `Change tile — ${c.role || 'empty'} grid(${c.y},${c.x})` +
+        (c.oy != null ? `  oy${c.oy} ox${c.ox}` : '') +
+        `  current ${c.tid}`;
+      search.value = '';
+      btnApply.disabled = true;
+      renderTileOptions('');
+      modal.classList.add('open');
+      search.focus();
+    }
+
+    function renderTileOptions(q) {
+      tileList.innerHTML = '';
+      const query = (q || '').trim();
+      let ids = tileIds;
+      if (query) {
+        ids = tileIds.filter(id => String(id).includes(query));
+        // exact match first
+        ids.sort((a, b) => {
+          const ae = String(a) === query ? -1 : 0;
+          const be = String(b) === query ? -1 : 0;
+          return ae - be || a - b;
+        });
+      }
+      ids = ids.slice(0, 200);
+      for (const id of ids) {
+        const opt = document.createElement('div');
+        opt.className = 'tile-opt' + (id === selectedTid ? ' sel' : '');
+        opt.innerHTML = `<img src="/tiles/${id}.png" alt="${id}" /><div class="n">${id}</div>`;
+        opt.addEventListener('click', () => {
+          selectedTid = id;
+          btnApply.disabled = false;
+          renderTileOptions(search.value);
+        });
+        tileList.appendChild(opt);
+      }
+    }
+
+    search.addEventListener('input', () => {
+      renderTileOptions(search.value);
+      const n = Number(search.value.trim());
+      if (Number.isInteger(n) && tileIds.includes(n)) {
+        selectedTid = n;
+        btnApply.disabled = false;
+      }
+    });
+    search.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && selectedTid != null && !btnApply.disabled) {
+        applySelected();
+      }
+      if (e.key === 'Escape') closeModal();
+    });
+
+    async function applySelected() {
+      if (activeKey == null || selectedTid == null) return;
+      await fetch('/api/override', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cfg: cfgName(), key: activeKey, tid: selectedTid }),
+      });
+      closeModal();
+      await loadGrid();
+    }
+
+    async function revertCell() {
+      if (activeKey == null) return;
+      await fetch('/api/override', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cfg: cfgName(), key: activeKey, tid: -1 }),
+      });
+      closeModal();
+      await loadGrid();
+    }
+
+    function closeModal() {
+      modal.classList.remove('open');
+      activeKey = null;
+    }
+
+    document.getElementById('btn-apply').addEventListener('click', applySelected);
+    document.getElementById('btn-clear-cell').addEventListener('click', revertCell);
+    document.getElementById('modal-close').addEventListener('click', closeModal);
+    modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+
+    document.getElementById('cfg').addEventListener('change', loadGrid);
+
+    document.getElementById('btn-clear').addEventListener('click', async () => {
+      if (!confirm('Clear all tile edits?')) return;
+      await fetch('/api/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cfg: cfgName() }) });
+      learnedEl.textContent = 'Cleared.';
+      await loadGrid();
+    });
+
+    async function learnReprint(doPrint) {
+      const r = await fetch('/api/learn_reprint', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cfg: cfgName(), print: doPrint }),
+      });
+      const j = await r.json();
+      learnedEl.textContent = JSON.stringify(j.learned, null, 2) +
+        (j.print ? `\n\n${j.print}` : '\n\nPreview opened.');
+    }
+    document.getElementById('btn-learn').addEventListener('click', () => learnReprint(true));
+    document.getElementById('btn-preview').addEventListener('click', () => learnReprint(false));
+
+    (async () => {
+      await loadTiles();
+      await loadGrid();
+    })();
+  </script>
+</body>
+</html>

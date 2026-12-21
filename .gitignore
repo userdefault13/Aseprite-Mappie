@@ -7,3 +7,7 @@ dist/
 *.egg-info/
 .DS_Store
 .venv-torch/
+tools/tree_tile_editor/out/
+tools/tree_tile_editor/overrides*.json
+tools/tree_tile_editor/learned*.json
+tools/tree_tile_editor/static/map_grid.json
