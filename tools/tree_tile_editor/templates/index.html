@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Tree tile editor — 2×2</title>
+  <title>Mappie Tree Lab</title>
   <style>
     :root {
       --bg: #0c0c18;
@@ -14,6 +14,7 @@
       --s: #00dcff;
       --edit: #00ff88;
       --accent: #7af;
+      --nav: #1a1a32;
     }
     * { box-sizing: border-box; }
     body {
@@ -21,30 +22,41 @@
       background: var(--bg); color: var(--fg);
       display: flex; flex-direction: column; min-height: 100vh;
     }
-    header {
-      padding: 12px 16px; background: var(--panel);
+    header.app-bar {
+      padding: 10px 16px; background: var(--panel);
       border-bottom: 1px solid #333;
-      display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
     }
-    header h1 { font-size: 16px; margin: 0; font-weight: 600; }
-    header .hint { color: var(--muted); font-size: 13px; }
-    button, select {
+    header.app-bar h1 { font-size: 16px; margin: 0; font-weight: 600; }
+    header.app-bar .hint { color: var(--muted); font-size: 12px; }
+    nav.tabs {
+      display: flex; gap: 4px; background: var(--nav);
+      border-bottom: 1px solid #333; padding: 0 12px;
+    }
+    nav.tabs a {
+      color: var(--muted); text-decoration: none; padding: 10px 14px;
+      border-bottom: 2px solid transparent; font-weight: 600; font-size: 13px;
+    }
+    nav.tabs a:hover { color: var(--fg); }
+    nav.tabs a.active { color: var(--accent); border-bottom-color: var(--accent); }
+    button, select, input[type=text] {
       background: #2a2a48; color: var(--fg); border: 1px solid #555;
       border-radius: 6px; padding: 6px 12px; cursor: pointer;
     }
+    input[type=text] { cursor: text; min-width: 220px; }
     button.primary { background: #245; border-color: var(--accent); }
     button.danger { background: #422; border-color: #a55; }
     button:hover { filter: brightness(1.15); }
+    button:disabled { opacity: .5; cursor: not-allowed; }
     main { display: flex; flex: 1; min-height: 0; }
-    #grid-wrap {
+    .page { display: none; flex: 1; min-height: 0; }
+    .page.active { display: flex; }
+    #grid-wrap, #map-wrap, #stamps-wrap, #learn-wrap {
       flex: 1; overflow: auto; padding: 16px;
-      display: flex; justify-content: center; align-items: flex-start;
     }
+    #grid-wrap { display: flex; justify-content: center; align-items: flex-start; }
     #grid {
-      display: grid;
-      gap: 0;
-      border: 2px solid #444;
-      background: #141428;
+      display: grid; gap: 0; border: 2px solid #444; background: #141428;
     }
     .cell {
       width: var(--cell-px, 56px); height: var(--cell-px, 56px); position: relative;
@@ -52,19 +64,17 @@
       cursor: pointer; image-rendering: pixelated;
       display: flex; flex-direction: column; align-items: center; justify-content: center;
     }
-    body.map-mode .cell .tid { font-size: 8px; }
+    body.map-mode .cell .tid { font-size: 7px; }
     body.map-mode .cell .meta { display: none; }
-    body.map-mode .cell img { width: calc(var(--cell-px) - 4px); height: calc(var(--cell-px) - 4px); }
+    body.map-mode .cell img { width: calc(var(--cell-px) - 2px); height: calc(var(--cell-px) - 2px); }
     .cell:hover { outline: 2px solid var(--accent); z-index: 2; }
     .cell.n { box-shadow: inset 0 0 0 2px var(--n); }
     .cell.s { box-shadow: inset 0 0 0 2px var(--s); }
-    .cell.ns { box-shadow: inset 0 0 0 2px #fff; }
     .cell.edited { outline: 2px solid var(--edit); z-index: 1; }
     .cell img { width: 32px; height: 32px; image-rendering: pixelated; }
     .cell .tid {
       font: 10px/1 Menlo, monospace; color: #ff6;
-      text-shadow: 0 0 2px #000, 0 0 2px #000;
-      position: absolute; left: 2px; top: 2px;
+      text-shadow: 0 0 2px #000; position: absolute; left: 2px; top: 2px;
     }
     .cell.edited .tid { color: var(--edit); }
     .cell .meta {
@@ -72,11 +82,59 @@
       position: absolute; right: 2px; bottom: 2px;
     }
     aside {
-      width: 320px; background: var(--panel); border-left: 1px solid #333;
-      padding: 12px; overflow: auto;
+      width: 340px; background: var(--panel); border-left: 1px solid #333;
+      padding: 12px; overflow: auto; flex-shrink: 0;
     }
-    aside h2 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
-    #overrides { font: 12px/1.5 Menlo, monospace; white-space: pre-wrap; color: #cfc; }
+    aside h2 {
+      font-size: 12px; margin: 0 0 8px; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .04em;
+    }
+    aside h2 + h2, .aside-block { margin-top: 16px; }
+    #overrides, #learned, #map-counts, #map-keeps, #map-notes, #stamp-detail {
+      font: 12px/1.5 Menlo, monospace; white-space: pre-wrap; color: #cfc;
+    }
+    #map-notes { color: #9cf; }
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      padding: 10px 16px; background: #121224; border-bottom: 1px solid #2a2a40;
+    }
+    /* Map preview */
+    #map-stage {
+      position: relative; display: inline-block;
+      border: 2px solid #444; image-rendering: pixelated; cursor: crosshair;
+      background: #141428;
+    }
+    #map-stage img.preview {
+      display: block; width: 960px; height: 960px;
+      image-rendering: pixelated; pointer-events: none;
+    }
+    #map-overlay {
+      position: absolute; inset: 0; pointer-events: none;
+    }
+    #map-overlay .edit-mark {
+      position: absolute; border: 1px solid var(--edit);
+      box-shadow: inset 0 0 0 1px #003; pointer-events: none;
+    }
+    #map-overlay .keep-mark {
+      position: absolute; border: 1px solid rgba(0,255,120,.35);
+      pointer-events: none;
+    }
+    /* Stamps */
+    #stamp-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 14px;
+    }
+    .stamp-card {
+      background: #14142a; border: 1px solid #444; border-radius: 10px;
+      padding: 10px; cursor: pointer;
+    }
+    .stamp-card:hover, .stamp-card.sel { border-color: var(--accent); background: #1a2438; }
+    .stamp-card img {
+      width: 100%; height: auto; image-rendering: pixelated;
+      background: #0a0a18; border-radius: 6px;
+    }
+    .stamp-card .meta-line { color: var(--muted); font-size: 12px; margin-top: 6px; }
+    .stamp-card h3 { margin: 0 0 6px; font-size: 14px; }
     /* modal */
     #modal {
       display: none; position: fixed; inset: 0; background: rgba(0,0,0,.65);
@@ -90,6 +148,8 @@
     }
     .modal-card header {
       border: 0; border-bottom: 1px solid #333; border-radius: 10px 10px 0 0;
+      padding: 12px 16px; display: flex; justify-content: space-between; align-items: center;
+      background: var(--panel);
     }
     .modal-body { padding: 12px; overflow: auto; flex: 1; }
     #search {
@@ -109,47 +169,119 @@
     .modal-actions { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #333; }
     .legend span { margin-right: 12px; }
     .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
+    .status { color: var(--muted); font-size: 12px; }
+    .status.err { color: #f88; }
+    .status.ok { color: #8f8; }
   </style>
 </head>
-<body>
-  <header>
-    <h1>Tree tile editor</h1>
-    <span class="hint">Click a cell → search/pick tile → Save. Top canopy stays unless you change it.</span>
-    <label>Config
-      <select id="cfg">
-        <option value="MAP">seed1213 map · master stamps</option>
-        <option value="FOUR">TL TR / BL BR (4 trees dy=5)</option>
-        <option value="FOUR_GF">TL TR / BL BR (4 trees dy=6)</option>
-        <option value="TR_BL">TR=N · BL=S (SW dy=5)</option>
-        <option value="TR_BL_GF">TR=N · BL=S (SW dy=6)</option>
-        <option value="TL_BR">TL=N · BR=S (SE dy=5)</option>
-        <option value="TL_BR_GF">TL=N · BR=S (SE dy=6)</option>
-        <option value="TR_BR">TR=N · BR=S (right col)</option>
-      </select>
-    </label>
-    <button class="primary" id="btn-learn">Learn &amp; Reprint</button>
-    <button id="btn-preview">Preview only</button>
-    <button class="danger" id="btn-clear">Clear edits</button>
-    <span class="legend">
-      <span><i class="swatch" style="background:var(--n)"></i>N TL</span>
-      <span><i class="swatch" style="background:var(--s)"></i>S BR</span>
-      <span><i class="swatch" style="background:var(--edit)"></i>edited</span>
-    </span>
+<body data-page="{{ page }}">
+  <header class="app-bar">
+    <h1>Mappie Tree Lab</h1>
+    <span class="hint">Authored sheet stamps · KEEP hex packer · click-edit tiles</span>
+    <span id="status" class="status"></span>
   </header>
-  <main>
-    <div id="grid-wrap"><div id="grid"></div></div>
+  <nav class="tabs">
+    <a href="?page=map" data-page="map">Map</a>
+    <a href="?page=stamps" data-page="stamps">Stamps</a>
+    <a href="?page=combos" data-page="combos">Combos</a>
+    <a href="?page=learn" data-page="learn">Learn</a>
+  </nav>
+
+  <!-- MAP -->
+  <div class="page" id="page-map">
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div class="toolbar">
+        <button class="primary" id="btn-repack">Repack from sheet</button>
+        <button id="btn-reload">Reload grid</button>
+        <button id="btn-map-preview">Preview</button>
+        <button id="btn-map-print">Print</button>
+        <button id="btn-map-learn">Learn &amp; Reprint</button>
+        <button class="danger" id="btn-map-clear">Clear edits</button>
+        <label class="hint">aseprite
+          <input type="text" id="map-ase-path" placeholder="path to world .aseprite" />
+        </label>
+      </div>
+      <div id="map-wrap">
+        <div id="map-stage">
+          <img class="preview" id="map-preview-img" alt="map preview" />
+          <div id="map-overlay"></div>
+        </div>
+      </div>
+    </div>
+    <aside>
+      <h2>Formation counts</h2>
+      <div id="map-counts">(load map…)</div>
+      <h2 class="aside-block">KEEP list</h2>
+      <div id="map-keeps"></div>
+      <h2 class="aside-block">Packer notes</h2>
+      <div id="map-notes"></div>
+      <h2 class="aside-block">Overrides</h2>
+      <div id="map-overrides">(none)</div>
+    </aside>
+  </div>
+
+  <!-- STAMPS -->
+  <div class="page" id="page-stamps">
+    <div id="stamps-wrap">
+      <div id="stamp-grid"></div>
+    </div>
+    <aside>
+      <h2>Stamp detail</h2>
+      <div id="stamp-detail">Click a stamp to inspect atlas origin, KEEP offsets, and tile-id grid.</div>
+    </aside>
+  </div>
+
+  <!-- COMBOS -->
+  <div class="page" id="page-combos">
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div class="toolbar">
+        <label>Config
+          <select id="cfg">
+            <option value="FOUR">TL TR / BL BR (4 trees dy=5)</option>
+            <option value="FOUR_GF">TL TR / BL BR (4 trees dy=6)</option>
+            <option value="TR_BL">TR=N · BL=S (SW dy=5)</option>
+            <option value="TR_BL_GF">TR=N · BL=S (SW dy=6)</option>
+            <option value="TL_BR">TL=N · BR=S (SE dy=5)</option>
+            <option value="TL_BR_GF">TL=N · BR=S (SE dy=6)</option>
+            <option value="TR_BR">TR=N · BR=S (right col)</option>
+          </select>
+        </label>
+        <button class="primary" id="btn-learn">Learn &amp; Reprint</button>
+        <button id="btn-preview">Preview only</button>
+        <button class="danger" id="btn-clear">Clear edits</button>
+        <span class="legend">
+          <span><i class="swatch" style="background:var(--n)"></i>N</span>
+          <span><i class="swatch" style="background:var(--s)"></i>S</span>
+          <span><i class="swatch" style="background:var(--edit)"></i>edited</span>
+        </span>
+      </div>
+      <div id="grid-wrap"><div id="grid"></div></div>
+    </div>
     <aside>
       <h2>Saved overrides</h2>
       <div id="overrides">(none)</div>
-      <h2 style="margin-top:16px">Learned remap</h2>
+      <h2 class="aside-block">Learned remap</h2>
       <div id="learned" class="hint">Save edits, then Learn &amp; Reprint.</div>
     </aside>
-  </main>
+  </div>
+
+  <!-- LEARN -->
+  <div class="page" id="page-learn">
+    <div id="learn-wrap">
+      <p class="hint">Learn persists painted cells / remaps for the active context. MAP stores cell overrides + formation snapshot (not empty n_remap). Combos store N/S stamp remaps.</p>
+      <div class="toolbar" style="border:0;padding:0;background:transparent;margin:12px 0">
+        <button class="primary" id="btn-learn-map">Learn MAP overrides</button>
+        <button id="btn-learn-combo">Learn current Combo</button>
+        <button id="btn-open-learned">Open learned JSON</button>
+      </div>
+      <pre id="learn-view" style="background:#12122a;padding:12px;border-radius:8px;overflow:auto;max-height:70vh;font:12px Menlo,monospace;color:#cfc"></pre>
+    </div>
+  </div>
 
   <div id="modal">
     <div class="modal-card">
       <header>
-        <h1 id="modal-title">Change tile</h1>
+        <h1 id="modal-title" style="font-size:15px;margin:0">Change tile</h1>
         <button type="button" id="modal-close">Close</button>
       </header>
       <div class="modal-body">
@@ -164,10 +296,14 @@
   </div>
 
   <script>
+    const PAGE = document.body.dataset.page || 'map';
     let state = null;
+    let mapState = null;
     let tileIds = [];
     let activeKey = null;
     let selectedTid = null;
+    let activeCfg = 'FOUR';
+    let editContext = 'combos'; // or 'map'
 
     const gridEl = document.getElementById('grid');
     const overridesEl = document.getElementById('overrides');
@@ -176,15 +312,28 @@
     const search = document.getElementById('search');
     const tileList = document.getElementById('tile-list');
     const btnApply = document.getElementById('btn-apply');
+    const statusEl = document.getElementById('status');
+
+    document.querySelectorAll('nav.tabs a').forEach(a => {
+      if (a.dataset.page === PAGE) a.classList.add('active');
+    });
+    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+    const pageEl = document.getElementById('page-' + PAGE);
+    if (pageEl) pageEl.classList.add('active');
+
+    function setStatus(msg, kind) {
+      statusEl.textContent = msg || '';
+      statusEl.className = 'status' + (kind ? ' ' + kind : '');
+    }
 
     function cfgName() {
-      const q = new URLSearchParams(location.search).get('cfg');
       const sel = document.getElementById('cfg');
-      if (q && [...sel.options].some(o => o.value === q) && !sel.dataset.applied) {
+      const q = new URLSearchParams(location.search).get('cfg');
+      if (q && sel && [...sel.options].some(o => o.value === q) && !sel.dataset.applied) {
         sel.value = q;
         sel.dataset.applied = '1';
       }
-      return sel.value;
+      return sel ? sel.value : activeCfg;
     }
 
     async function loadTiles() {
@@ -193,15 +342,17 @@
       tileIds = j.tile_ids || [];
     }
 
+    /* ---------- Combos grid ---------- */
     async function loadGrid() {
-      const r = await fetch(`/api/grid?cfg=${encodeURIComponent(cfgName())}`);
+      activeCfg = cfgName();
+      const r = await fetch(`/api/grid?cfg=${encodeURIComponent(activeCfg)}`);
       state = await r.json();
-      document.querySelector('header h1').textContent = 'Tree tile editor — ' + (state.label || cfgName());
       renderGrid();
       renderOverrides();
     }
 
     function renderOverrides() {
+      if (!overridesEl || !state) return;
       const ov = state.overrides || {};
       const keys = Object.keys(ov);
       overridesEl.textContent = keys.length
@@ -214,48 +365,21 @@
     }
 
     function renderGrid() {
+      if (!gridEl || !state) return;
       const px = state.cell_px || 56;
-      const isMap = state.mode === 'map' || state.cfg === 'MAP';
-      document.body.classList.toggle('map-mode', isMap);
+      document.body.classList.remove('map-mode');
       document.body.style.setProperty('--cell-px', px + 'px');
       gridEl.innerHTML = '';
+      gridEl.style.display = 'grid';
+      gridEl.style.position = '';
+      gridEl.style.width = '';
+      gridEl.style.height = '';
+      gridEl.style.gridTemplateColumns = `repeat(${state.cols}, ${px}px)`;
+      gridEl.onclick = null;
       const ov = state.overrides || {};
-      const own = {};
-      for (const c of state.cells) own[c.key] = c.owner;
-
-      if (isMap) {
-        gridEl.style.display = 'block';
-        gridEl.style.position = 'relative';
-        gridEl.style.width = (state.cols * px) + 'px';
-        gridEl.style.height = (state.rows * px) + 'px';
-        gridEl.style.gridTemplateColumns = '';
-        gridEl.onclick = (e) => {
-          if (e.target !== gridEl) return;
-          const r = gridEl.getBoundingClientRect();
-          const gx = Math.floor((e.clientX - r.left) / px);
-          const gy = Math.floor((e.clientY - r.top) / px);
-          if (gx < 0 || gy < 0 || gx >= state.cols || gy >= state.rows) return;
-          const c = state.cells.find(x => x.y === gy && x.x === gx);
-          if (c) openModal(c);
-        };
-      } else {
-        gridEl.style.display = 'grid';
-        gridEl.style.position = '';
-        gridEl.style.width = '';
-        gridEl.style.height = '';
-        gridEl.style.gridTemplateColumns = `repeat(${state.cols}, ${px}px)`;
-        gridEl.onclick = null;
-      }
-
       for (const c of state.cells) {
-        if (isMap && c.tid <= 0 && ov[c.key] == null) continue;
         const div = document.createElement('div');
         div.className = 'cell';
-        if (isMap) {
-          div.style.position = 'absolute';
-          div.style.left = (c.x * px) + 'px';
-          div.style.top = (c.y * px) + 'px';
-        }
         if (c.owner === 1) div.classList.add('n');
         if (c.owner === 2) div.classList.add('s');
         if (ov[c.key] != null) div.classList.add('edited');
@@ -269,7 +393,7 @@
         tid.className = 'tid';
         tid.textContent = c.tid;
         div.appendChild(tid);
-        if (!isMap && c.oy != null) {
+        if (c.oy != null) {
           const meta = document.createElement('span');
           meta.className = 'meta';
           meta.textContent = `${c.role}${c.oy},${c.ox}`;
@@ -277,11 +401,132 @@
         }
         div.title = `${c.role || '·'} grid(${c.y},${c.x}) tid=${c.tid}` +
           (c.oy != null ? ` stamp oy${c.oy} ox${c.ox}` : '');
-        div.addEventListener('click', (e) => { e.stopPropagation(); openModal(c); });
+        div.addEventListener('click', (e) => {
+          e.stopPropagation();
+          editContext = 'combos';
+          openModal(c);
+        });
         gridEl.appendChild(div);
       }
     }
 
+    /* ---------- Map page ---------- */
+    async function loadMap() {
+      const r = await fetch('/api/grid?cfg=MAP');
+      mapState = await r.json();
+      const ase = document.getElementById('map-ase-path');
+      if (ase && mapState.source) ase.value = mapState.source;
+      renderMapSidebar();
+      renderMapStage();
+    }
+
+    function renderMapSidebar() {
+      const counts = mapState.counts || {};
+      const keys = Object.keys(counts).sort();
+      document.getElementById('map-counts').textContent = keys.length
+        ? `alive=${mapState.alive ?? '?'}  nz=${mapState.nz ?? '?'}\n` +
+          keys.map(k => `${k}: ${counts[k]}`).join('\n')
+        : '(no counts — Repack to compute)';
+      const keeps = mapState.keeps || [];
+      document.getElementById('map-keeps').textContent = keeps.length
+        ? keeps.slice(0, 80).map(k => `(${k[0]},${k[1]})`).join(' ') +
+          (keeps.length > 80 ? `\n… +${keeps.length - 80} more` : '')
+        : '(none)';
+      document.getElementById('map-notes').textContent =
+        (mapState.notes || []).map(n => '• ' + n).join('\n') || '';
+      const ov = mapState.overrides || {};
+      const ok = Object.keys(ov);
+      document.getElementById('map-overrides').textContent = ok.length
+        ? ok.map(k => `${k} → ${ov[k]}`).join('\n')
+        : '(none)';
+    }
+
+    function renderMapStage() {
+      const img = document.getElementById('map-preview-img');
+      const stage = document.getElementById('map-stage');
+      const overlay = document.getElementById('map-overlay');
+      const rows = mapState.rows || 120;
+      const cols = mapState.cols || 120;
+      const px = 8; // preview is 8px/tile → 960×960
+      img.style.width = (cols * px) + 'px';
+      img.style.height = (rows * px) + 'px';
+      img.src = `/out/map_preview.png?t=${Date.now()}`;
+      overlay.innerHTML = '';
+      const ov = mapState.overrides || {};
+      for (const key of Object.keys(ov)) {
+        const [y, x] = key.split(',').map(Number);
+        const m = document.createElement('div');
+        m.className = 'edit-mark';
+        m.style.left = (x * px) + 'px';
+        m.style.top = (y * px) + 'px';
+        m.style.width = px + 'px';
+        m.style.height = px + 'px';
+        overlay.appendChild(m);
+      }
+      // light KEEP markers (origins only)
+      for (const k of (mapState.keeps || []).slice(0, 200)) {
+        const m = document.createElement('div');
+        m.className = 'keep-mark';
+        m.style.left = (k[1] * px) + 'px';
+        m.style.top = (k[0] * px) + 'px';
+        m.style.width = (8 * px) + 'px';
+        m.style.height = (10 * px) + 'px';
+        overlay.appendChild(m);
+      }
+      stage.onclick = (e) => {
+        const r = stage.getBoundingClientRect();
+        const scaleX = (cols * px) / r.width;
+        const scaleY = (rows * px) / r.height;
+        const gx = Math.floor((e.clientX - r.left) * scaleX / px);
+        const gy = Math.floor((e.clientY - r.top) * scaleY / px);
+        if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) return;
+        const c = mapState.cells.find(x => x.y === gy && x.x === gx) || {
+          y: gy, x: gx, tid: 0, key: `${gy},${gx}`, role: 'MAP', oy: gy, ox: gx,
+        };
+        editContext = 'map';
+        openModal(c);
+      };
+    }
+
+    /* ---------- Stamps ---------- */
+    async function loadStamps() {
+      const r = await fetch('/api/stamps');
+      const j = await r.json();
+      const grid = document.getElementById('stamp-grid');
+      grid.innerHTML = '';
+      for (const s of (j.stamps || [])) {
+        const card = document.createElement('div');
+        card.className = 'stamp-card';
+        card.innerHTML = `
+          <h3>${s.label || s.name}</h3>
+          <img src="/${s.png}?t=1" alt="${s.name}" />
+          <div class="meta-line">${s.name} · atlas (${s.gx},${s.gy}) · ${s.gw}×${s.gh} · row ${s.row}</div>
+          <div class="meta-line">${s.desc || ''} · nz ${s.n_nonzero ?? '?'}</div>
+        `;
+        card.addEventListener('click', () => showStampDetail(s, card));
+        grid.appendChild(card);
+      }
+    }
+
+    function showStampDetail(s, card) {
+      document.querySelectorAll('.stamp-card').forEach(c => c.classList.remove('sel'));
+      if (card) card.classList.add('sel');
+      const keeps = (s.keeps || []).map(k => `(${k[0]},${k[1]})`).join(' ');
+      let gridTxt = '';
+      if (s.grid) {
+        gridTxt = '\n\ntile-id grid:\n' + s.grid.map(row =>
+          row.map(t => String(t).padStart(3)).join(' ')
+        ).join('\n');
+      }
+      document.getElementById('stamp-detail').textContent =
+        `${s.label} (${s.name})\n` +
+        `atlas origin gx,gy = (${s.gx}, ${s.gy})\n` +
+        `size ${s.gw}×${s.gh} tiles · sheet row ${s.row}\n` +
+        `KEEP offsets: ${keeps}\n` +
+        `${s.desc || ''}` + gridTxt;
+    }
+
+    /* ---------- Modal / edits ---------- */
     function openModal(c) {
       activeKey = c.key;
       selectedTid = c.tid;
@@ -302,7 +547,6 @@
       let ids = tileIds;
       if (query) {
         ids = tileIds.filter(id => String(id).includes(query));
-        // exact match first
         ids.sort((a, b) => {
           const ae = String(a) === query ? -1 : 0;
           const be = String(b) === query ? -1 : 0;
@@ -332,21 +576,24 @@
       }
     });
     search.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && selectedTid != null && !btnApply.disabled) {
-        applySelected();
-      }
+      if (e.key === 'Enter' && selectedTid != null && !btnApply.disabled) applySelected();
       if (e.key === 'Escape') closeModal();
     });
+
+    function currentEditCfg() {
+      return editContext === 'map' ? 'MAP' : cfgName();
+    }
 
     async function applySelected() {
       if (activeKey == null || selectedTid == null) return;
       await fetch('/api/override', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cfg: cfgName(), key: activeKey, tid: selectedTid }),
+        body: JSON.stringify({ cfg: currentEditCfg(), key: activeKey, tid: selectedTid }),
       });
       closeModal();
-      await loadGrid();
+      if (editContext === 'map') await loadMap();
+      else await loadGrid();
     }
 
     async function revertCell() {
@@ -354,10 +601,11 @@
       await fetch('/api/override', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cfg: cfgName(), key: activeKey, tid: -1 }),
+        body: JSON.stringify({ cfg: currentEditCfg(), key: activeKey, tid: -1 }),
       });
       closeModal();
-      await loadGrid();
+      if (editContext === 'map') await loadMap();
+      else await loadGrid();
     }
 
     function closeModal() {
@@ -370,31 +618,123 @@
     document.getElementById('modal-close').addEventListener('click', closeModal);
     modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
 
-    document.getElementById('cfg').addEventListener('change', loadGrid);
+    /* ---------- Combos actions ---------- */
+    const cfgSel = document.getElementById('cfg');
+    if (cfgSel) cfgSel.addEventListener('change', loadGrid);
 
-    document.getElementById('btn-clear').addEventListener('click', async () => {
+    async function clearEdits(cfg) {
       if (!confirm('Clear all tile edits?')) return;
-      await fetch('/api/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cfg: cfgName() }) });
-      learnedEl.textContent = 'Cleared.';
+      await fetch('/api/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cfg }),
+      });
+    }
+
+    document.getElementById('btn-clear')?.addEventListener('click', async () => {
+      await clearEdits(cfgName());
+      if (learnedEl) learnedEl.textContent = 'Cleared.';
       await loadGrid();
     });
 
-    async function learnReprint(doPrint) {
+    async function learnReprint(cfg, doPrint) {
+      setStatus('Learning…');
       const r = await fetch('/api/learn_reprint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cfg: cfgName(), print: doPrint }),
+        body: JSON.stringify({ cfg, print: doPrint }),
       });
       const j = await r.json();
-      learnedEl.textContent = JSON.stringify(j.learned, null, 2) +
-        (j.print ? `\n\n${j.print}` : '\n\nPreview opened.');
+      const text = JSON.stringify(j.learned, null, 2) + (j.print ? `\n\n${j.print}` : '\n\nPreview opened.');
+      if (learnedEl) learnedEl.textContent = text;
+      const lv = document.getElementById('learn-view');
+      if (lv) lv.textContent = text;
+      setStatus(doPrint ? 'Learned + printed' : 'Learned + preview', 'ok');
+      return j;
     }
-    document.getElementById('btn-learn').addEventListener('click', () => learnReprint(true));
-    document.getElementById('btn-preview').addEventListener('click', () => learnReprint(false));
+    document.getElementById('btn-learn')?.addEventListener('click', () => learnReprint(cfgName(), true));
+    document.getElementById('btn-preview')?.addEventListener('click', () => learnReprint(cfgName(), false));
+
+    /* ---------- Map actions ---------- */
+    document.getElementById('btn-repack')?.addEventListener('click', async () => {
+      setStatus('Repacking from sheet…');
+      const ase = document.getElementById('map-ase-path')?.value?.trim();
+      const r = await fetch('/api/repack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ map_ase: ase || undefined, keep_overrides: true, preview: true }),
+      });
+      const j = await r.json();
+      if (!j.ok) {
+        setStatus(j.error || 'repack failed', 'err');
+        return;
+      }
+      setStatus(`Repacked alive=${j.alive} nz=${j.nz}`, 'ok');
+      await loadMap();
+    });
+
+    document.getElementById('btn-reload')?.addEventListener('click', async () => {
+      setStatus('Reloading…');
+      const ase = document.getElementById('map-ase-path')?.value?.trim();
+      const r = await fetch('/api/reload_grid', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ map_ase: ase || undefined }),
+      });
+      const j = await r.json();
+      if (!j.ok) { setStatus(j.error || 'reload failed', 'err'); return; }
+      setStatus('Grid reloaded', 'ok');
+      await loadMap();
+    });
+
+    document.getElementById('btn-map-preview')?.addEventListener('click', async () => {
+      setStatus('Building preview…');
+      const r = await fetch('/api/map_preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ open: true, print: false }),
+      });
+      const j = await r.json();
+      if (!j.ok) { setStatus(j.error || 'preview failed', 'err'); return; }
+      setStatus('Preview opened', 'ok');
+      const img = document.getElementById('map-preview-img');
+      if (img) img.src = `/out/map_preview.png?t=${Date.now()}`;
+    });
+
+    document.getElementById('btn-map-print')?.addEventListener('click', async () => {
+      setStatus('Printing…');
+      const r = await fetch('/api/map_preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ open: true, print: true }),
+      });
+      const j = await r.json();
+      setStatus(j.print || (j.ok ? 'Printed' : j.error), j.ok ? 'ok' : 'err');
+    });
+
+    document.getElementById('btn-map-learn')?.addEventListener('click', () => learnReprint('MAP', true));
+    document.getElementById('btn-map-clear')?.addEventListener('click', async () => {
+      await clearEdits('MAP');
+      await loadMap();
+    });
+
+    /* ---------- Learn page ---------- */
+    document.getElementById('btn-learn-map')?.addEventListener('click', () => learnReprint('MAP', false));
+    document.getElementById('btn-learn-combo')?.addEventListener('click', () => learnReprint(cfgName(), false));
+    document.getElementById('btn-open-learned')?.addEventListener('click', async () => {
+      // show last learned from learn_reprint response area; fetch MAP learned via learn without print
+      const j = await learnReprint(PAGE === 'combos' ? cfgName() : 'MAP', false);
+      document.getElementById('learn-view').textContent = JSON.stringify(j.learned, null, 2);
+    });
 
     (async () => {
       await loadTiles();
-      await loadGrid();
+      if (PAGE === 'map') await loadMap();
+      else if (PAGE === 'stamps') await loadStamps();
+      else if (PAGE === 'combos') await loadGrid();
+      else if (PAGE === 'learn') {
+        /* idle until button */
+      }
     })();
   </script>
 </body>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive tree-tile grid editor: click a cell, pick a tile, save, reprint."""
+"""Mappie Tree Lab — Flask workspace for authored tree stamps + MAP QA."""
 from __future__ import annotations
 
 import json
@@ -17,9 +17,14 @@ OUT = ROOT / "out"
 OUT.mkdir(exist_ok=True)
 COMPOSE_PNG = OUT / "compose.png"
 COMPOSE_PRINT = OUT / "compose_print.png"
+MAP_PREVIEW = OUT / "map_preview.png"
+
+sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(ROOT))
+
+import packer as tree_packer  # noqa: E402
 
 # 2x2 configs: N slot, S slot, (dy,dx) from N→S on hex lattice
-# TL(0,0) TR(0,6) / BL BR with SE=+3 SW=-3 south
 CONFIGS = {
     "FOUR": {
         "label": "TL TR / BL BR  (4 trees)",
@@ -37,8 +42,7 @@ CONFIGS = {
         "dx": 3,
         "mode": "four",
     },
-
-    "TR_BL": {  # SW — user request
+    "TR_BL": {
         "label": "TR=N · BL=S  (SW)",
         "n_slot": "TR",
         "s_slot": "BL",
@@ -85,8 +89,8 @@ CONFIGS = {
 
 ROW_DX = 6
 HH, HW = 10, 8
+PRINTER = "HP_ENVY_Photo_6200_series"
 
-sys.path.insert(0, str(REPO / "src"))
 app = Flask(__name__, static_folder=str(STATIC), template_folder=str(ROOT / "templates"))
 
 
@@ -104,36 +108,11 @@ def overrides_path(cfg: str) -> Path:
     return ROOT / f"overrides_{cfg}.json"
 
 
-def slot_origin(slot: str, dy: int, dx: int):
-    """Return (oy, ox) of slot relative to TL=(0,0) for this N→S geometry."""
-    # Place N at its slot; S at N+(dy,dx); derive TL as top-left of the pair bbox
-    # Simpler: fix TL at (0,0), TR at (0,6), and place BL/BR from dy and SE/SW.
-    # For arbitrary N/S slots matching CONFIGS:
-    if slot == "TL":
-        return 0, 0
-    if slot == "TR":
-        return 0, ROW_DX
-    if slot == "BL":
-        # BL is SW of TR and south of TL: for SW config BL=TR+(dy,-3)=(dy,3)
-        # for SE config BL would be TL+(dy,0) if column — use N+S derived
-        return dy, ROW_DX + dx if dx < 0 else 0  # SW: (dy,3); rough
-    if slot == "BR":
-        return dy, ROW_DX if dx <= 0 else dx  # SE BR=(dy,3) when dx=3 from TL
-    return 0, 0
-
-
 def pair_origins(cfg: dict):
-    """N and S stamp origins in a canvas with pad; also empty slot boxes."""
     dy, dx = cfg["dy"], cfg["dx"]
     n_slot, s_slot = cfg["n_slot"], cfg["s_slot"]
-    # Place N at (0,0) locally, S at (dy,dx). Label by slot names.
-    # For 2x2 display, also compute TL/TR/BL/BR world positions relative to N.
-    # Map: put N at its lattice point, S at N+(dy,dx).
-    # Canvas: N origin (0,0), S (dy,dx) — then shift so min>=0.
     ny_l, nx_l = 0, 0
     sy_l, sx_l = dy, dx
-    # Empty corners of 2x2 relative to N's slot
-    # If N=TR, then TL is (0,-6), BR is (dy,0), BL is (dy,-3) when dx=-3...
     slots = {"N": (ny_l, nx_l), "S": (sy_l, sx_l)}
     if n_slot == "TR" and s_slot == "BL":
         slots.update({"TL": (0, -ROW_DX), "TR": (0, 0), "BL": (dy, dx), "BR": (dy, 0)})
@@ -144,6 +123,25 @@ def pair_origins(cfg: dict):
     else:
         slots.update({"TL": (0, 0), "TR": (0, ROW_DX), "BL": (dy, 0), "BR": (dy, dx)})
     return slots, (ny_l, nx_l), (sy_l, sx_l)
+
+
+def map_grid_meta():
+    data = load_json(STATIC / "map_grid.json", {})
+    return {
+        "rows": int(data.get("rows") or 0),
+        "cols": int(data.get("cols") or 0),
+        "label": data.get("label") or CONFIGS["MAP"]["label"],
+        "source": data.get("source") or str(tree_packer.DEFAULT_MAP_ASE),
+        "master": data.get("master") or str(tree_packer.DEFAULT_MASTER),
+        "counts": data.get("counts") or {},
+        "alive": data.get("alive"),
+        "nz": data.get("nz"),
+        "placements": data.get("placements") or [],
+        "keeps": data.get("keeps") or [
+            p["keeps"][0] for p in (data.get("placements") or []) if p.get("keeps")
+        ],
+        "notes": data.get("notes") or tree_packer.repack.__doc__,
+    }
 
 
 def map_grid():
@@ -173,9 +171,10 @@ def map_grid():
                     "key": key,
                 }
             )
+    meta = map_grid_meta()
     return {
         "cfg": "MAP",
-        "label": data.get("label") or CONFIGS["MAP"]["label"],
+        "label": meta["label"],
         "n_slot": "MAP",
         "s_slot": "MAP",
         "rows": rows,
@@ -191,8 +190,23 @@ def map_grid():
         "cells": cells,
         "overrides": overrides,
         "slots": {"MAP": {"y": 0, "x": 0, "h": rows, "w": cols}},
-        "cell_px": 20,
+        "cell_px": 8,
         "mode": "map",
+        "source": meta["source"],
+        "master": meta["master"],
+        "counts": meta["counts"],
+        "alive": meta["alive"],
+        "nz": meta["nz"],
+        "placements": meta["placements"],
+        "keeps": meta.get("keeps") or [],
+        "notes": [
+            "Prefer authored sheet stamps over ISO+overlay hacks.",
+            "1/2/1 mixed GF+GB shifts north +1 so front KEEP stays.",
+            "1N+3S = 1n_2s + authored triple; match before plain 1n_2s.",
+            "1-3-3 = single → SE → R2 triple → SW → R3 triple last.",
+            "South canopy paints last (sort by southmost KEEP y).",
+        ],
+        "preview_url": "/out/map_preview.png",
     }
 
 
@@ -231,8 +245,6 @@ def base_grid(cfg_name: str = "FOUR"):
                 owner[oy0 + oy][ox0 + ox] = who
 
     mode = cfg.get("mode", "pair")
-    # slot lattice for four-tree: TL(0,0) TR(0,6) BL(dy,3) BR(dy,9)
-    # pair modes keep N at (0,0), S at (dy,dx) via pair_origins
     four_slots = None
     if mode == "four":
         four_slots = {
@@ -241,26 +253,26 @@ def base_grid(cfg_name: str = "FOUR"):
             "BL": (dy, 3),
             "BR": (dy, ROW_DX + 3),
         }
-        # rebuild canvas bounds from four slots
         min_y = min(o[0] for o in four_slots.values())
         min_x = min(o[1] for o in four_slots.values())
         max_y = max(o[0] for o in four_slots.values()) + HH
         max_x = max(o[1] for o in four_slots.values()) + HW
         rows = (max_y - min_y) + 2 * pad
         cols = (max_x - min_x) + 2 * pad
+
         def to_grid(oy, ox):
             return pad + (oy - min_y), pad + (ox - min_x)
+
         grid = [[0 for _ in range(cols)] for _ in range(rows)]
         owner = [[0 for _ in range(cols)] for _ in range(rows)]
         origins = {name: to_grid(oy, ox) for name, (oy, ox) in four_slots.items()}
-        ny, nx = origins["TL"]  # primary N for labels
-        sy, sx = origins["BR"]  # primary S
-        # stamp N row then S row (S on top)
+        ny, nx = origins["TL"]
+        sy, sx = origins["BR"]
         for name, who in (("TL", 1), ("TR", 1), ("BL", 2), ("BR", 2)):
             oy0, ox0 = origins[name]
             stamp(oy0, ox0, iso, who)
+
         def stamp_owner(gy, gx, painted):
-            # prefer S (2) on overlap
             hits = []
             for name, who in (("TL", 1), ("TR", 1), ("BL", 2), ("BR", 2)):
                 oy0, ox0 = origins[name]
@@ -271,12 +283,12 @@ def base_grid(cfg_name: str = "FOUR"):
             if 1 in hits:
                 return 1
             return painted
+
         def role_for(gy, gx):
-            # pick owning stamp for oy/ox (S preferred)
             for name, who in (("BR", 2), ("BL", 2), ("TR", 1), ("TL", 1)):
                 oy0, ox0 = origins[name]
                 if oy0 <= gy < oy0 + HH and ox0 <= gx < ox0 + HW:
-                    return name[0] if False else ("N" if who == 1 else "S"), gy - oy0, gx - ox0, who, name
+                    return ("N" if who == 1 else "S"), gy - oy0, gx - ox0, who, name
             return "empty", None, None, 0, None
     else:
         stamp(ny, nx, iso, 1)
@@ -319,7 +331,6 @@ def base_grid(cfg_name: str = "FOUR"):
     for gy in range(rows):
         for gx in range(cols):
             role, oy, ox, who, slot_name = role_for(gy, gx)
-            # apply stamp_owner for painted ownership consistency
             who = stamp_owner(gy, gx, owner[gy][gx]) if who == 0 else who
             if who == 1 and role == "empty":
                 role, oy, ox = "N", gy - ny, gx - nx
@@ -419,7 +430,10 @@ def render_compose_png(cfg_name: str = "FOUR") -> Path:
         for oy0, ox0, col in ((ny, nx, (255, 0, 220)), (sy, sx, (0, 220, 255))):
             x0, y0 = ox0 * s, oy0 * s
             for t in range(2):
-                draw.rectangle([x0 - t, y0 - t, x0 + HW * s - 1 + t, y0 + HH * s - 1 + t], outline=col)
+                draw.rectangle(
+                    [x0 - t, y0 - t, x0 + HW * s - 1 + t, y0 + HH * s - 1 + t],
+                    outline=col,
+                )
 
     ov = set(state["overrides"].keys())
     map_mode = state.get("mode") == "map"
@@ -439,13 +453,25 @@ def render_compose_png(cfg_name: str = "FOUR") -> Path:
             color = (255, 180, 255)
         text = str(tid)
         for ddx, ddy in ((-1, 0), (1, 0), (0, -1), (0, 1), (0, 0)):
-            draw.text((px + ddx, py + ddy), text, fill=(0, 0, 0) if (ddx or ddy) else color, font=font)
+            draw.text(
+                (px + ddx, py + ddy),
+                text,
+                fill=(0, 0, 0) if (ddx or ddy) else color,
+                font=font,
+            )
 
     margin_l, margin_t = 12, 40
-    sheet = Image.new("RGB", (img.width + margin_l * 2, img.height + margin_t + 24), (12, 12, 24))
+    sheet = Image.new(
+        "RGB", (img.width + margin_l * 2, img.height + margin_t + 24), (12, 12, 24)
+    )
     sheet.paste(img, (margin_l, margin_t))
     d = ImageDraw.Draw(sheet)
-    d.text((12, 10), f"{state['label']}  overrides={len(ov)}", fill=(240, 240, 240), font=font_title)
+    d.text(
+        (12, 10),
+        f"{state['label']}  overrides={len(ov)}",
+        fill=(240, 240, 240),
+        font=font_title,
+    )
     sheet.save(COMPOSE_PNG)
     print_img = sheet.resize((sheet.width * 2, sheet.height * 2), Image.NEAREST)
     print_img.save(COMPOSE_PRINT)
@@ -461,25 +487,67 @@ def learn_from_overrides(cfg_name: str = "FOUR") -> dict:
         "s_remap": {},
         "raw_overrides": state["overrides"],
     }
-    by_key = {c["key"]: c for c in state["cells"]}
-    for key, tid in state["overrides"].items():
-        c = by_key.get(key)
-        if not c or c["role"] not in ("N", "S") or c["oy"] is None:
-            continue
-        slot = "n_remap" if c["role"] == "N" else "s_remap"
-        learned[slot][f"{c['oy']},{c['ox']}"] = int(tid)
+    if state.get("mode") == "map":
+        # MAP: persist painted cells + formation snapshot (no N/S remap).
+        meta = map_grid_meta()
+        learned["map_cells"] = {
+            k: int(v) for k, v in sorted(state["overrides"].items())
+        }
+        learned["n_remap"] = {}
+        learned["s_remap"] = {}
+        learned["counts"] = meta.get("counts") or {}
+        learned["placements"] = meta.get("placements") or []
+        learned["source"] = meta.get("source")
+        learned["notes"] = state.get("notes") or []
+        learned["n_cells"] = len(learned["map_cells"])
+    else:
+        by_key = {c["key"]: c for c in state["cells"]}
+        for key, tid in state["overrides"].items():
+            c = by_key.get(key)
+            if not c or c["role"] not in ("N", "S") or c["oy"] is None:
+                continue
+            slot = "n_remap" if c["role"] == "N" else "s_remap"
+            learned[slot][f"{c['oy']},{c['ox']}"] = int(tid)
     out = ROOT / f"learned_{cfg_name}.json"
     save_json(out, learned)
     save_json(LEARNED, learned)
     return learned
 
 
+def envy_print(path: Path) -> str:
+    r = subprocess.run(
+        [
+            "lp",
+            "-d",
+            PRINTER,
+            "-o",
+            "fit-to-page",
+            "-o",
+            "media=Letter",
+            "-o",
+            "ColorModel=RGB",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return (r.stdout or r.stderr or "").strip()
+
+
 @app.get("/")
 def index():
-    default = request.args.get("cfg") or "FOUR"
+    page = request.args.get("page") or "map"
+    if page not in ("map", "stamps", "combos", "learn"):
+        page = "map"
+    default = request.args.get("cfg") or ("MAP" if page == "map" else "FOUR")
     if default not in CONFIGS:
         default = "FOUR"
-    return render_template("index.html", configs=CONFIGS, default_cfg=default)
+    return render_template(
+        "index.html",
+        configs=CONFIGS,
+        default_cfg=default,
+        page=page,
+    )
 
 
 @app.get("/api/configs")
@@ -498,6 +566,31 @@ def api_grid():
 @app.get("/api/tiles")
 def api_tiles():
     return jsonify(load_json(STATIC / "tiles_meta.json", {"tile_ids": []}))
+
+
+@app.get("/api/stamps")
+def api_stamps():
+    cat = load_json(STATIC / "stamps_catalog.json", [])
+    if not cat or not (STATIC / "stamps").exists():
+        try:
+            tree_packer.ensure_stamp_assets()
+            cat = load_json(STATIC / "stamps_catalog.json", [])
+        except Exception as e:
+            return jsonify({"error": str(e), "stamps": []}), 500
+    return jsonify({"stamps": cat, "n": len(cat)})
+
+
+@app.get("/api/stamps/<name>")
+def api_stamp_detail(name: str):
+    path = STATIC / "stamps" / f"{name}_grid.json"
+    if not path.exists():
+        try:
+            tree_packer.ensure_stamp_assets()
+        except Exception as e:
+            return jsonify({"error": str(e)}), 500
+    if not path.exists():
+        return jsonify({"error": f"unknown stamp {name}"}), 404
+    return jsonify(load_json(path, {}))
 
 
 @app.post("/api/override")
@@ -534,16 +627,112 @@ def api_learn_reprint():
     subprocess.run(["open", "-a", "Preview", str(COMPOSE_PNG)], check=False)
     job = None
     if do_print:
-        r = subprocess.run(
-            [
-                "lp", "-d", "HP_ENVY_Photo_6200_series",
-                "-o", "fit-to-page", "-o", "media=Letter", "-o", "ColorModel=RGB",
-                str(path),
-            ],
-            capture_output=True, text=True,
+        job = envy_print(path)
+    return jsonify(
+        {"ok": True, "learned": learned, "png": str(COMPOSE_PNG), "print": job}
+    )
+
+
+@app.post("/api/repack")
+def api_repack():
+    data = request.get_json(force=True) if request.is_json else {}
+    map_ase = data.get("map_ase") or data.get("source")
+    master = data.get("master")
+    keep_overrides = data.get("keep_overrides", True)
+    rebuild_preview = data.get("preview", True)
+    ov = load_json(overrides_path("MAP"), {}) if keep_overrides else {}
+    try:
+        result = tree_packer.repack(
+            map_ase=Path(map_ase) if map_ase else None,
+            master_path=Path(master) if master else None,
+            overrides=ov,
+            grid_out=STATIC / "map_grid.json",
+            preview_out=MAP_PREVIEW if rebuild_preview else None,
+            apply_user_overrides=keep_overrides,
         )
-        job = (r.stdout or r.stderr or "").strip()
-    return jsonify({"ok": True, "learned": learned, "png": str(COMPOSE_PNG), "print": job})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    # Attach keeps list for sidebar
+    data_grid = load_json(STATIC / "map_grid.json", {})
+    result["keeps"] = data_grid.get("keeps") or [
+        p["keeps"][0] for p in data_grid.get("placements", []) if p.get("keeps")
+    ]
+    result["preview_url"] = "/out/map_preview.png"
+    return jsonify(result)
+
+
+@app.post("/api/reload_grid")
+def api_reload_grid():
+    """Re-read map_grid.json and refresh terrain+trees preview."""
+    data = request.get_json(force=True) if request.is_json else {}
+    meta = map_grid_meta()
+    map_ase = data.get("map_ase") or meta.get("source")
+    master = data.get("master") or meta.get("master")
+    try:
+        path = tree_packer.rebuild_preview_from_grid(
+            map_ase=Path(map_ase) if map_ase else None,
+            master_path=Path(master) if master else None,
+            preview_out=MAP_PREVIEW,
+        )
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    state = map_grid()
+    return jsonify(
+        {
+            "ok": True,
+            "preview_url": "/out/map_preview.png",
+            "preview_path": str(path),
+            "label": state["label"],
+            "counts": state.get("counts"),
+            "alive": state.get("alive"),
+            "nz": state.get("nz"),
+            "source": state.get("source"),
+        }
+    )
+
+
+@app.post("/api/map_preview")
+def api_map_preview():
+    """Rebuild preview only (current grid + overrides applied in compose sense)."""
+    data = request.get_json(force=True) if request.is_json else {}
+    do_print = bool(data.get("print", False))
+    open_preview = bool(data.get("open", True))
+    meta = map_grid_meta()
+    # Apply MAP overrides onto grid for preview
+    import numpy as np
+
+    raw = load_json(STATIC / "map_grid.json", {})
+    grid = np.asarray(raw.get("grid") or [], dtype=np.int64)
+    ov = load_json(overrides_path("MAP"), {})
+    if ov and grid.size:
+        grid = tree_packer.apply_overrides(grid, ov)
+    try:
+        path = tree_packer.rebuild_preview_from_grid(
+            map_ase=Path(meta["source"]) if meta.get("source") else None,
+            master_path=Path(meta["master"]) if meta.get("master") else None,
+            grid=grid,
+            preview_out=MAP_PREVIEW,
+        )
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    job = None
+    if open_preview:
+        subprocess.run(["open", "-a", "Preview", str(path)], check=False)
+    if do_print:
+        from PIL import Image
+
+        print_path = OUT / "map_preview_print.png"
+        im = Image.open(path)
+        im.resize((im.width * 2, im.height * 2), Image.NEAREST).save(print_path)
+        job = envy_print(print_path)
+    return jsonify(
+        {
+            "ok": True,
+            "preview_url": "/out/map_preview.png",
+            "preview_path": str(path),
+            "print": job,
+        }
+    )
 
 
 @app.get("/tiles/<path:name>")
@@ -551,13 +740,35 @@ def tiles(name: str):
     return send_from_directory(STATIC / "tiles", name)
 
 
+@app.get("/stamps/<path:name>")
+def stamps_static(name: str):
+    return send_from_directory(STATIC / "stamps", name)
+
+
+@app.get("/out/<path:name>")
+def out_files(name: str):
+    return send_from_directory(OUT, name)
+
+
 def main():
     for name in CONFIGS:
         p = overrides_path(name)
         if not p.exists():
             save_json(p, {})
+    # Ensure stamp PNGs exist for Stamps page
+    if not (STATIC / "stamps_catalog.json").exists() or not (STATIC / "stamps").exists():
+        try:
+            tree_packer.ensure_stamp_assets()
+        except Exception as e:
+            print(f"stamp assets deferred: {e}")
+    if not MAP_PREVIEW.exists() and (STATIC / "map_grid.json").exists():
+        try:
+            tree_packer.rebuild_preview_from_grid(preview_out=MAP_PREVIEW)
+        except Exception as e:
+            print(f"map preview deferred: {e}")
     port = int(__import__("os").environ.get("PORT", "8765"))
-    print(f"Tree tile editor → http://127.0.0.1:{port}  (tools/tree_tile_editor)")
+    print(f"Mappie Tree Lab → http://127.0.0.1:{port}  (tools/tree_tile_editor)")
+    print(f"  pages: /?page=map | stamps | combos | learn")
     print(f"  MAP grid: {STATIC / 'map_grid.json'}")
     app.run(host="127.0.0.1", port=port, debug=False)
 
