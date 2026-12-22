@@ -705,16 +705,15 @@ def paint_with_builder(
     H, W = world.height // 8, world.width // 8
     trees = atm.place_tilemap(world, "Trees")
     blocked = _layer_nz(world, "mountain", H, W) | _layer_nz(world, "Dirt", H, W)
-    alive = find_alive_keeps(trees, blocked)
+    alive = stamp_builder.align_keep_rows(sorted(find_alive_keeps(trees, blocked)))
     grid = np.zeros((H, W), dtype=np.int64)
-    stamp_builder.paint_keeps(grid, sorted(alive), stamps)
+    stamp_builder.paint_keeps(grid, alive, stamps)
 
-    keeps = sorted([y, x] for y, x in alive)
+    keeps = [list(k) for k in alive]
     notes = [
-        "Builder paint: granular canopy base on every tree (oy 0–5).",
-        "Same-row join keeps the two shared rim columns.",
-        "South trees paint over north trees. A tree with a south neighbor loses its trunk.",
-        "Front-row trunks stay.",
+        "Builder paint. Rows aligned to dy=5 so canopy seams meet.",
+        "A 6-row front step is pulled up one tile onto the canopy row.",
+        "Side-by-side joins use the trunk column when nothing sits in front.",
     ]
     payload = {
         "rows": H,

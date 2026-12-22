@@ -11,6 +11,55 @@ import packer as tree_packer
 
 Keep = Tuple[int, int]
 
+
+def align_keep_rows(keeps: Sequence[Keep]) -> List[Keep]:
+    """Put every south step on dy=5 so canopy seams meet.
+
+    Map keeps mix a 5-row step and a 6-row step. A 6-row step sits one
+    tile too low, so the south canopy misses the north seam. Same-row
+    neighbors stay on the same painted row.
+    """
+    nodes = {(int(y), int(x)) for y, x in keeps}
+    if not nodes:
+        return []
+    adj: Dict[Keep, List[Tuple[Keep, int, int]]] = {n: [] for n in nodes}
+    for y, x in nodes:
+        if (y, x + 6) in nodes:
+            adj[(y, x)].append(((y, x + 6), 6, 0))
+            adj[(y, x + 6)].append(((y, x), -6, 0))
+        for dy in (5, 6):
+            for dx in (-3, 3):
+                if (y + dy, x + dx) in nodes:
+                    adj[(y, x)].append(((y + dy, x + dx), dx, 5))
+                    adj[(y + dy, x + dx)].append(((y, x), -dx, -5))
+    seen: Set[Keep] = set()
+    painted: Dict[Keep, Keep] = {}
+    for n in nodes:
+        if n in seen:
+            continue
+        stack = [n]
+        seen.add(n)
+        comp = []
+        while stack:
+            u = stack.pop()
+            comp.append(u)
+            for v, _, _ in adj[u]:
+                if v not in seen:
+                    seen.add(v)
+                    stack.append(v)
+        root = min(comp)
+        painted[root] = root
+        queue = [root]
+        while queue:
+            u = queue.pop(0)
+            uy, ux = painted[u]
+            for v, dx, dy in adj[u]:
+                nxt = (uy + dy, ux + dx)
+                if v not in painted:
+                    painted[v] = nxt
+                    queue.append(v)
+    return sorted(set(painted.values()))
+
 BORDER_DIRS: List[Tuple[str, int, int]] = [
     ("E", 0, 6),
     ("W", 0, -6),
@@ -63,13 +112,35 @@ SIDE_TRUNK_CELLS: List[List[int]] = [
 ]
 
 
+def _south_link(y: int, x: int, placed_set: Set[Keep], side: str):
+    """SW/SE neighbor at dy=5 (native) or dy=6 (front row already on the map)."""
+    dx = -3 if side == "sw" else 3
+    for dy in (5, 6):
+        pos = (y + dy, x + dx)
+        if pos in placed_set:
+            return dy, pos
+    return None
+
+
+def _has_north_tree(y: int, x: int, placed_set: Set[Keep]) -> bool:
+    for dy in (5, 6):
+        if (y - dy, x - 3) in placed_set or (y - dy, x + 3) in placed_set:
+            return True
+    return False
+
+
 def _blbr_in_front(y: int, x: int, placed_set: Set[Keep]) -> bool:
-    """True when a BL and a BR sit in front of this side-by-side connection."""
-    return (
-        (y + 5, x - 3) in placed_set and (y + 5, x + 3) in placed_set
-    ) or (
-        (y + 5, x + 3) in placed_set and (y + 5, x + 9) in placed_set
-    )
+    """True when any south tree sits in front of this side-by-side join.
+
+    A lone pair (nothing in front) keeps the trunk column. A tree under the
+    join, or a BL+BR pair in front, uses the connector column instead.
+    """
+    for dy in (5, 6):
+        if (y + dy, x + 3) in placed_set:
+            return True
+        if (y + dy, x - 3) in placed_set and (y + dy, x + 9) in placed_set:
+            return True
+    return False
 
 
 def _side_join_cells(y: int, x: int, placed_set: Set[Keep]) -> List[List[int]]:
@@ -208,12 +279,10 @@ def _restore_canopy_base(
 
 def _south_covers(y: int, x: int, wy: int, wx: int, placed_set: Set[Keep], side: str) -> bool:
     """True when the BL (SW) or BR (SE) footprint contains world cell (wy, wx)."""
-    if side == "sw":
-        sy, sx = y + 5, x - 3
-    else:
-        sy, sx = y + 5, x + 3
-    if (sy, sx) not in placed_set:
+    link = _south_link(y, x, placed_set, side)
+    if not link:
         return False
+    _, (sy, sx) = link
     return sy <= wy < sy + 10 and sx <= wx < sx + 8
 
 
@@ -230,8 +299,8 @@ def _hide_trunks_behind_south(
     """
     H, W = grid.shape
     for y, x in placed:
-        sw = (y + 5, x - 3) in placed_set
-        se = (y + 5, x + 3) in placed_set
+        sw = _south_link(y, x, placed_set, "sw") is not None
+        se = _south_link(y, x, placed_set, "se") is not None
         if not sw and not se:
             continue
         ly, lx = local(y, x)
@@ -374,7 +443,7 @@ def _apply_default_pair_joins(
     n12 = {
         (y, x)
         for y, x in placed
-        if (y + 5, x - 3) in placed_set and (y + 5, x + 3) in placed_set
+        if _south_link(y, x, placed_set, "sw") and _south_link(y, x, placed_set, "se")
     }
     se_cells = _se_join_cells(stamps)
     sw_cells = _sw_join_cells(stamps)
@@ -382,16 +451,20 @@ def _apply_default_pair_joins(
     for y, x in placed:
         if (y, x) in n12:
             continue
-        if (y + 5, x + 3) in placed_set:
+        se_link = _south_link(y, x, placed_set, "se")
+        if se_link:
+            shift = se_link[0] - 5
             ly, lx = local(y, x)
             for oy, ox, tid in se_cells:
-                yy, xx = ly + oy, lx + ox
+                yy, xx = ly + oy + shift, lx + ox
                 if 0 <= yy < H and 0 <= xx < W:
                     grid[yy, xx] = tid
-        if (y + 5, x - 3) in placed_set:
+        sw_link = _south_link(y, x, placed_set, "sw")
+        if sw_link:
+            shift = sw_link[0] - 5
             ly, lx = local(y, x - 3)
             for oy, ox, tid in sw_cells:
-                yy, xx = ly + oy, lx + ox
+                yy, xx = ly + oy + shift, lx + ox
                 if 0 <= yy < H and 0 <= xx < W:
                     grid[yy, xx] = tid
 
@@ -429,10 +502,14 @@ def _horizontal_seam_cells(
     trees. A same-row neighbor changes the shared rim of that row to 77|78
     (authored 2×2 / 2N1S). oy 4 of that rim is 72|73.
     """
-    sw = (y + 5, x - 3) in placed_set
-    se = (y + 5, x + 3) in placed_set
+    sw_link = _south_link(y, x, placed_set, "sw")
+    se_link = _south_link(y, x, placed_set, "se")
+    sw = sw_link is not None
+    se = se_link is not None
     if not sw and not se:
         return []
+    # dy=6 front trees sit one row lower, so the seam moves down with them.
+    shift = ((se_link or sw_link)[0]) - 5
     west = (y, x - 6) in placed_set
     east = (y, x + 6) in placed_set
     row = [0] * 8
@@ -458,7 +535,7 @@ def _horizontal_seam_cells(
         # A pure north tree's trunk join is covered by the south canopy.
         # A south tree (it has a tree behind it) keeps the same-row trunk
         # join: 52|47, 60|55, 67|62.
-        has_north = (y - 5, x - 3) in placed_set or (y - 5, x + 3) in placed_set
+        has_north = _has_north_tree(y, x, placed_set)
         if not has_north:
             cells.extend([
                 (6, 6, 10), (6, 7, 11),
@@ -470,7 +547,7 @@ def _horizontal_seam_cells(
         cells.append((4, 7, 74))
     if sw and se and not west and not east:
         cells.append((4, 0, 89))
-    return cells
+    return [(oy + shift, ox, tid) for oy, ox, tid in cells]
 
 
 def _restore_south_join_trunks(
@@ -489,8 +566,8 @@ def _restore_south_join_trunks(
         if (y, x + 6) not in placed_set:
             continue
         has_north = any(
-            (y - 5, nx) in placed_set
-            for nx in (x - 3, x + 3, x + 6 - 3, x + 6 + 3)
+            _has_north_tree(y, nx, placed_set)
+            for nx in (x, x + 6)
         )
         if not has_north:
             continue
@@ -607,7 +684,7 @@ def paint_keeps(
     if local is None:
         def local(y: int, x: int) -> Keep:
             return (int(y), int(x))
-    placed = sorted({(int(y), int(x)) for y, x in keeps})
+    placed = align_keep_rows(keeps)
     placed_set = set(placed)
     if join_cols is None:
         join_cols = _load_double_join_cols(stamps)
@@ -640,7 +717,7 @@ def paint_keeps(
     n12_parents = {
         (y, x)
         for y, x in placed
-        if (y + 5, x - 3) in placed_set and (y + 5, x + 3) in placed_set
+        if _south_link(y, x, placed_set, "sw") and _south_link(y, x, placed_set, "se")
     }
     for y, x in sorted(n12_parents):
         _paint_ns_connectors_clipped(grid, local(y, x), stamps)
@@ -674,7 +751,7 @@ def compose_keeps(
     """Build formation from granular tree rows + rim-drop / join overlays."""
     if not keeps:
         keeps = [(0, 0)]
-    placed = sorted({(int(y), int(x)) for y, x in keeps})
+    placed = align_keep_rows(keeps)
     stamps, bank, _ = tree_packer.load_stamp_ids(master_path or tree_packer.DEFAULT_MASTER)
     join_cols = _load_double_join_cols(stamps)
 
