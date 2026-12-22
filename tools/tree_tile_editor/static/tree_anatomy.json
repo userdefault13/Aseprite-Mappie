@@ -1,0 +1,272 @@
+{
+  "label": "trees_master single anatomy (tileset 1)",
+  "canopy_mid_complete": {
+    "description": "Middle of the canopy \u2014 use these bands to complete overlapping canopy fills",
+    "bands": [
+      {
+        "row": 1,
+        "ids": [
+          8,
+          9,
+          10,
+          11,
+          12,
+          13
+        ],
+        "role": "canopy_ring_1_mid"
+      },
+      {
+        "row": 2,
+        "ids": [
+          16,
+          17,
+          18,
+          19,
+          20,
+          21
+        ],
+        "role": "canopy_ring_2_mid"
+      },
+      {
+        "row": 3,
+        "ids": [
+          24,
+          25,
+          26,
+          27,
+          28,
+          29
+        ],
+        "role": "canopy_ring_3_mid"
+      },
+      {
+        "row": 4,
+        "ids": [
+          32,
+          33,
+          34,
+          35,
+          36
+        ],
+        "role": "canopy_ring_4_mid"
+      },
+      {
+        "row": 5,
+        "ids": [
+          39,
+          40,
+          41,
+          42,
+          43,
+          44
+        ],
+        "role": "canopy_ring_5_mid"
+      }
+    ]
+  },
+  "rows": [
+    {
+      "oy": 0,
+      "ids": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        0
+      ],
+      "role": "canopy_top"
+    },
+    {
+      "oy": 1,
+      "ids": [
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "role": "canopy_r1",
+      "mid": [
+        8,
+        9,
+        10,
+        11,
+        12,
+        13
+      ]
+    },
+    {
+      "oy": 2,
+      "ids": [
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22
+      ],
+      "role": "canopy_r2",
+      "mid": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21
+      ]
+    },
+    {
+      "oy": 3,
+      "ids": [
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "role": "canopy_r3",
+      "mid": [
+        24,
+        25,
+        26,
+        27,
+        28,
+        29
+      ]
+    },
+    {
+      "oy": 4,
+      "ids": [
+        31,
+        32,
+        33,
+        34,
+        34,
+        35,
+        36,
+        37
+      ],
+      "role": "canopy_r4",
+      "mid": [
+        32,
+        33,
+        34,
+        35,
+        36
+      ]
+    },
+    {
+      "oy": 5,
+      "ids": [
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45
+      ],
+      "role": "canopy_r5",
+      "mid": [
+        39,
+        40,
+        41,
+        42,
+        43,
+        44
+      ]
+    },
+    {
+      "oy": 6,
+      "ids": [
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53
+      ],
+      "role": "trunk_upper"
+    },
+    {
+      "oy": 7,
+      "ids": [
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61
+      ],
+      "role": "trunk_mid"
+    },
+    {
+      "oy": 8,
+      "ids": [
+        0,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        0
+      ],
+      "role": "trunk_lower"
+    },
+    {
+      "oy": 9,
+      "ids": [
+        0,
+        0,
+        68,
+        69,
+        70,
+        71,
+        0,
+        0
+      ],
+      "role": "feet"
+    }
+  ],
+  "connectors": {
+    "description": "Overlap/join tiles (\u226572) used at N-S and same-row joins",
+    "ids": [
+      72,
+      73,
+      74,
+      75,
+      76,
+      77,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83,
+      84,
+      85,
+      86,
+      87,
+      88,
+      89,
+      90
+    ]
+  }
+}

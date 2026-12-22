@@ -23,6 +23,7 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(ROOT))
 
 import packer as tree_packer  # noqa: E402
+import builder as stamp_builder  # noqa: E402
 
 # 2x2 configs: N slot, S slot, (dy,dx) from N→S on hex lattice
 CONFIGS = {
@@ -92,6 +93,8 @@ HH, HW = 10, 8
 PRINTER = "HP_ENVY_Photo_6200_series"
 
 app = Flask(__name__, static_folder=str(STATIC), template_folder=str(ROOT / "templates"))
+app.config["TEMPLATES_AUTO_RELOAD"] = True
+app.jinja_env.auto_reload = True
 
 
 def load_json(path: Path, default):
@@ -171,6 +174,16 @@ def map_grid():
                     "key": key,
                 }
             )
+    # Dense grid with overrides applied (for 5×5 hover tip).
+    dense = []
+    for gy in range(rows):
+        row = grid[gy] if gy < len(grid) else []
+        out_row = []
+        for gx in range(cols):
+            key = f"{gy},{gx}"
+            tid = int(overrides[key]) if key in overrides else (int(row[gx]) if gx < len(row) else 0)
+            out_row.append(tid)
+        dense.append(out_row)
     meta = map_grid_meta()
     return {
         "cfg": "MAP",
@@ -188,6 +201,7 @@ def map_grid():
         "HH": rows,
         "HW": cols,
         "cells": cells,
+        "grid": dense,
         "overrides": overrides,
         "slots": {"MAP": {"y": 0, "x": 0, "h": rows, "w": cols}},
         "cell_px": 8,
@@ -537,7 +551,7 @@ def envy_print(path: Path) -> str:
 @app.get("/")
 def index():
     page = request.args.get("page") or "map"
-    if page not in ("map", "stamps", "combos", "learn"):
+    if page not in ("map", "builder", "stamps", "combos", "learn"):
         page = "map"
     default = request.args.get("cfg") or ("MAP" if page == "map" else "FOUR")
     if default not in CONFIGS:
@@ -566,6 +580,15 @@ def api_grid():
 @app.get("/api/tiles")
 def api_tiles():
     return jsonify(load_json(STATIC / "tiles_meta.json", {"tile_ids": []}))
+
+
+@app.get("/api/anatomy")
+def api_anatomy():
+    """Granular single-tree tile breakdown (mid-canopy complete bands)."""
+    path = STATIC / "tree_anatomy.json"
+    if not path.exists():
+        return jsonify({"ok": False, "error": "tree_anatomy.json missing"}), 404
+    return jsonify(load_json(path, {}))
 
 
 @app.get("/api/stamps")
@@ -622,15 +645,153 @@ def api_learn_reprint():
     data = request.get_json(force=True) if request.is_json else {}
     cfg = data.get("cfg", "FOUR")
     do_print = bool(data.get("print", True))
+    open_preview = bool(data.get("preview", True))
     learned = learn_from_overrides(cfg)
-    path = render_compose_png(cfg)
-    subprocess.run(["open", "-a", "Preview", str(COMPOSE_PNG)], check=False)
+    path = None
     job = None
-    if do_print:
+    if do_print or open_preview:
+        path = render_compose_png(cfg)
+    if open_preview and path is not None:
+        subprocess.run(["open", "-a", "Preview", str(path)], check=False)
+    if do_print and path is not None:
         job = envy_print(path)
     return jsonify(
-        {"ok": True, "learned": learned, "png": str(COMPOSE_PNG), "print": job}
+        {"ok": True, "learned": learned, "png": str(path or ""), "print": job}
     )
+
+
+@app.post("/api/replace_stamp")
+def api_replace_stamp():
+    """Replace one packed stamp group with another sheet stamp (same origin)."""
+    data = request.get_json(force=True) if request.is_json else {}
+    try:
+        idx = int(data.get("placement_index"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "placement_index required"}), 400
+    new_stamp = data.get("new_stamp") or data.get("stamp")
+    if not new_stamp:
+        return jsonify({"ok": False, "error": "new_stamp required"}), 400
+    meta = map_grid_meta()
+    ov = load_json(overrides_path("MAP"), {})
+    try:
+        result = tree_packer.replace_placement_stamp(
+            placement_index=idx,
+            new_stamp=str(new_stamp),
+            master_path=Path(meta["master"]) if meta.get("master") else None,
+            map_ase=Path(meta["source"]) if meta.get("source") else None,
+            grid_out=STATIC / "map_grid.json",
+            preview_out=MAP_PREVIEW,
+            overrides=ov,
+        )
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    result["preview_url"] = "/out/map_preview.png"
+    return jsonify(result)
+
+
+@app.post("/api/builder/compose")
+def api_builder_compose():
+    """Compose a stamp from KEEP positions; return preview + borders + overlaps."""
+    data = request.get_json(force=True) if request.is_json else {}
+    keeps = data.get("keeps") or [[0, 0]]
+    apply_joins = data.get("apply_joins", True)
+    try:
+        parsed = [(int(k[0]), int(k[1])) for k in keeps]
+    except (TypeError, ValueError, IndexError):
+        return jsonify({"ok": False, "error": "keeps must be [[y,x],…]"}), 400
+    if not parsed:
+        parsed = [(0, 0)]
+    try:
+        result = stamp_builder.compose_keeps(parsed, apply_joins=bool(apply_joins))
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    return jsonify(result)
+
+
+@app.post("/api/builder/apply_overlap")
+def api_builder_apply_overlap():
+    """Paint a granular combo into a highlighted overlap zone."""
+    data = request.get_json(force=True) if request.is_json else {}
+    keeps = data.get("keeps") or [[0, 0]]
+    overlap_id = data.get("overlap_id")
+    combo_id = data.get("combo_id")
+    if not overlap_id or not combo_id:
+        return jsonify({"ok": False, "error": "overlap_id and combo_id required"}), 400
+    try:
+        parsed = [(int(k[0]), int(k[1])) for k in keeps]
+    except (TypeError, ValueError, IndexError):
+        return jsonify({"ok": False, "error": "keeps must be [[y,x],…]"}), 400
+    try:
+        result = stamp_builder.apply_overlap_combo(parsed, str(overlap_id), str(combo_id))
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    if not result.get("ok", True) and result.get("error"):
+        return jsonify(result), 400
+    result["ok"] = True
+    return jsonify(result)
+
+
+@app.get("/api/builder/dirs")
+def api_builder_dirs():
+    return jsonify({
+        "ok": True,
+        "dirs": [{"name": n, "dy": dy, "dx": dx} for n, dy, dx in stamp_builder.BORDER_DIRS],
+        "note": "GAP_BACK dy=5 neighbors — available border slots around placed trees",
+    })
+
+
+@app.post("/api/shift_stamp")
+def api_shift_stamp():
+    """Nudge one stamp group up/down/left/right by tile steps."""
+    data = request.get_json(force=True) if request.is_json else {}
+    try:
+        idx = int(data.get("placement_index"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "placement_index required"}), 400
+    try:
+        dy = int(data.get("dy", 0))
+        dx = int(data.get("dx", 0))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "dy/dx must be ints"}), 400
+    meta = map_grid_meta()
+    ov = load_json(overrides_path("MAP"), {})
+    try:
+        result = tree_packer.shift_placement_stamp(
+            placement_index=idx,
+            dy=dy,
+            dx=dx,
+            master_path=Path(meta["master"]) if meta.get("master") else None,
+            map_ase=Path(meta["source"]) if meta.get("source") else None,
+            grid_out=STATIC / "map_grid.json",
+            preview_out=MAP_PREVIEW,
+            overrides=ov,
+        )
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    result["preview_url"] = "/out/map_preview.png"
+    return jsonify(result)
+
+
+@app.post("/api/paint_builder")
+def api_paint_builder():
+    """Repaint the map trees with the builder rules."""
+    data = request.get_json(force=True) if request.is_json else {}
+    map_ase = data.get("map_ase") or data.get("source")
+    master = data.get("master")
+    try:
+        result = tree_packer.paint_with_builder(
+            map_ase=Path(map_ase) if map_ase else None,
+            master_path=Path(master) if master else None,
+            grid_out=STATIC / "map_grid.json",
+            preview_out=MAP_PREVIEW,
+        )
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+    # Old click-edits were fixes for the sheet stamper. Drop them so the
+    # builder paint is what the map shows.
+    save_json(overrides_path("MAP"), {})
+    result["preview_url"] = "/out/map_preview.png"
+    return jsonify(result)
 
 
 @app.post("/api/repack")
@@ -768,7 +929,7 @@ def main():
             print(f"map preview deferred: {e}")
     port = int(__import__("os").environ.get("PORT", "8765"))
     print(f"Mappie Tree Lab → http://127.0.0.1:{port}  (tools/tree_tile_editor)")
-    print(f"  pages: /?page=map | stamps | combos | learn")
+    print(f"  pages: /?page=map | builder | stamps | combos | learn")
     print(f"  MAP grid: {STATIC / 'map_grid.json'}")
     app.run(host="127.0.0.1", port=port, debug=False)
 

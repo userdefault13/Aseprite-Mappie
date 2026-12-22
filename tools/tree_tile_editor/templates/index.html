@@ -17,21 +17,27 @@
       --nav: #1a1a32;
     }
     * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+    }
     body {
       margin: 0; font: 14px/1.4 system-ui, sans-serif;
       background: var(--bg); color: var(--fg);
       display: flex; flex-direction: column; min-height: 100vh;
+      max-height: 100vh; overflow: hidden;
     }
     header.app-bar {
       padding: 10px 16px; background: var(--panel);
       border-bottom: 1px solid #333;
       display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+      flex-shrink: 0;
     }
     header.app-bar h1 { font-size: 16px; margin: 0; font-weight: 600; }
     header.app-bar .hint { color: var(--muted); font-size: 12px; }
     nav.tabs {
       display: flex; gap: 4px; background: var(--nav);
       border-bottom: 1px solid #333; padding: 0 12px;
+      flex-shrink: 0;
     }
     nav.tabs a {
       color: var(--muted); text-decoration: none; padding: 10px 14px;
@@ -48,12 +54,102 @@
     button.danger { background: #422; border-color: #a55; }
     button:hover { filter: brightness(1.15); }
     button:disabled { opacity: .5; cursor: not-allowed; }
-    main { display: flex; flex: 1; min-height: 0; }
-    .page { display: none; flex: 1; min-height: 0; }
+    main { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+    .page { display: none; flex: 1; min-height: 0; overflow: hidden; }
     .page.active { display: flex; }
-    #grid-wrap, #map-wrap, #stamps-wrap, #learn-wrap {
-      flex: 1; overflow: auto; padding: 16px;
+    #grid-wrap, #map-wrap, #stamps-wrap, #learn-wrap, #builder-wrap {
+      flex: 1; min-height: 0; overflow: auto; padding: 16px;
     }
+    #builder-stage {
+      position: relative; display: inline-block;
+      background: #0a0a18; border: 1px solid #333; border-radius: 6px;
+    }
+    #builder-preview {
+      display: block; image-rendering: pixelated;
+    }
+    #builder-overlay {
+      position: absolute; inset: 0; pointer-events: none;
+    }
+    #builder-overlay .border-slot {
+      position: absolute; pointer-events: auto; cursor: pointer;
+      border: 2px dashed #6af; background: rgba(80,140,255,0.18);
+      border-radius: 4px; box-sizing: border-box;
+    }
+    #builder-overlay .border-slot:hover {
+      background: rgba(80,200,255,0.35); border-color: #9cf;
+    }
+    #builder-overlay .border-slot .slot-lab {
+      position: absolute; left: 2px; top: 2px;
+      font: 10px/1 Menlo, monospace; color: #cff;
+      background: rgba(0,20,40,.7); padding: 2px 3px; border-radius: 2px;
+    }
+    #builder-overlay .keep-box {
+      position: absolute; pointer-events: none;
+      border: 2px solid #ff4dc8; border-radius: 2px;
+      background: rgba(255,64,180,0.08);
+    }
+    #builder-overlay .keep-box.pick { pointer-events: auto; cursor: pointer; }
+    #builder-overlay .keep-box.pick:hover {
+      border-color: #fff; background: rgba(255, 64, 180, 0.18);
+    }
+    #builder-overlay .keep-box.sel {
+      border-color: #fff; background: rgba(255, 120, 200, 0.2); z-index: 1;
+    }
+    #builder-overlay .piece-box {
+      position: absolute; pointer-events: none; box-sizing: border-box;
+      border: 2px solid #7dffb0; z-index: 4;
+    }
+    #builder-overlay .piece-box.rim { border-color: #ffb04a; }
+    #builder-overlay .piece-box.top { border-color: #9cf; }
+    #builder-overlay .piece-box.canopy { border-color: #7dffb0; }
+    #builder-overlay .piece-box.trunk { border-color: #e8d0a0; }
+    #builder-overlay .piece-box.feet { border-color: #c4a574; }
+    #builder-overlay .piece-box.eye {
+      border-color: #fff; z-index: 6;
+      background: rgba(255,255,255,0.12);
+    }
+    #builder-overlay .piece-box .piece-lab {
+      position: absolute; left: 2px; bottom: 1px;
+      font: 9px/1 Menlo, monospace; color: #041;
+      background: rgba(180, 255, 210, 0.9); padding: 1px 3px; border-radius: 2px;
+      white-space: nowrap;
+    }
+    button#btn-builder-pos.on {
+      background: #1a3058; border-color: #6af; color: #9cf;
+    }
+    #builder-overlay .overlap-zone {
+      position: absolute; pointer-events: auto; cursor: pointer;
+      border: 2px solid #ffcc33; border-radius: 3px;
+      background: rgba(255, 200, 40, 0.28);
+      box-shadow: inset 0 0 0 1px rgba(255,255,180,.35);
+      z-index: 2;
+    }
+    #builder-overlay .overlap-zone:hover {
+      background: rgba(255, 220, 80, 0.45);
+      border-color: #ffe066;
+    }
+    #builder-overlay .overlap-zone .slot-lab {
+      position: absolute; left: 2px; top: 2px;
+      font: 10px/1 Menlo, monospace; color: #321;
+      background: rgba(255,230,120,.9); padding: 2px 4px; border-radius: 2px;
+    }
+    #overlap-modal {
+      display: none; position: fixed; inset: 0; background: rgba(0,0,0,.65);
+      z-index: 70; align-items: center; justify-content: center;
+    }
+    #overlap-modal.open { display: flex; }
+    .overlap-modal-card {
+      background: #1a1a30; border: 1px solid #555; border-radius: 10px;
+      width: min(520px, 94vw); max-height: 80vh; overflow: auto;
+      padding: 14px 16px; box-shadow: 0 12px 40px #000a;
+    }
+    .overlap-combo {
+      display: block; width: 100%; text-align: left;
+      margin: 8px 0; padding: 10px 12px;
+      background: #12122a; border: 1px solid #444; border-radius: 8px;
+      color: var(--fg); cursor: pointer;
+    }
+    .overlap-combo:hover { border-color: #ffcc33; background: #2a2410; }
     #grid-wrap { display: flex; justify-content: center; align-items: flex-start; }
     #grid {
       display: grid; gap: 0; border: 2px solid #444; background: #141428;
@@ -84,6 +180,7 @@
     aside {
       width: 340px; background: var(--panel); border-left: 1px solid #333;
       padding: 12px; overflow: auto; flex-shrink: 0;
+      transition: width .18s ease, padding .18s ease, opacity .18s ease;
     }
     aside h2 {
       font-size: 12px; margin: 0 0 8px; color: var(--muted);
@@ -98,6 +195,71 @@
       display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
       padding: 10px 16px; background: #121224; border-bottom: 1px solid #2a2a40;
     }
+    #page-map {
+      position: relative;
+      min-height: 0;
+      overflow: hidden;
+    }
+    #page-map .map-main {
+      flex: 1; display: flex; flex-direction: column;
+      min-width: 0; min-height: 0; overflow: hidden;
+    }
+    /* Toolbar stays pinned; only #map-wrap scrolls (even at high zoom). */
+    #page-map .toolbar {
+      position: relative; z-index: 30; flex-shrink: 0;
+      background: #121224; box-shadow: 0 2px 10px #0008;
+    }
+    #page-map #map-wrap {
+      flex: 1; min-height: 0; overflow: auto;
+    }
+    /* Builder: toolbar stays put; the canvas scrolls in both directions. */
+    #page-builder {
+      min-height: 0;
+      overflow: hidden;
+    }
+    #page-builder .map-main {
+      flex: 1; display: flex; flex-direction: column;
+      min-width: 0; min-height: 0; overflow: hidden;
+    }
+    #page-builder .toolbar {
+      position: relative; z-index: 30; flex-shrink: 0;
+      background: #121224;
+    }
+    #page-builder #builder-wrap {
+      flex: 1; min-height: 0; min-width: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    #map-aside {
+      position: relative;
+    }
+    #map-aside.collapsed {
+      width: 28px; min-width: 28px; padding: 0; opacity: 1;
+      overflow: visible; pointer-events: auto;
+      border-left: 1px solid #333;
+    }
+    #map-aside.collapsed > :not(.aside-edge-toggle) {
+      display: none;
+    }
+    #btn-aside-toggle.on {
+      background: #2a2a48; border-color: var(--accent); color: var(--accent);
+    }
+    /* Always-visible edge tab on the right panel */
+    .aside-edge-toggle {
+      position: absolute; left: -14px; top: 12px; z-index: 40;
+      width: 28px; height: 72px; padding: 0;
+      border-radius: 8px 0 0 8px; border: 1px solid #555; border-right: none;
+      background: #1e1e36; color: var(--fg); cursor: pointer;
+      writing-mode: vertical-rl; text-orientation: mixed;
+      font-size: 11px; font-weight: 700; letter-spacing: .04em;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: -2px 2px 8px #0008;
+    }
+    .aside-edge-toggle:hover { background: #2a2a48; color: var(--accent); }
+    #map-aside.collapsed .aside-edge-toggle {
+      left: 0; width: 28px; height: 100%; min-height: 120px;
+      border-radius: 0; border-right: 1px solid #333;
+    }
     /* Map preview */
     #map-stage {
       position: relative; display: inline-block;
@@ -105,8 +267,17 @@
       background: #141428;
     }
     #map-stage img.preview {
-      display: block; width: 960px; height: 960px;
+      display: block;
       image-rendering: pixelated; pointer-events: none;
+    }
+    .zoom-bar {
+      display: inline-flex; align-items: center; gap: 6px;
+      margin-left: 8px; padding: 2px 8px; background: #1a1a30;
+      border: 1px solid #444; border-radius: 8px;
+    }
+    .zoom-bar button { padding: 4px 10px; min-width: 32px; }
+    .zoom-bar #map-zoom-label {
+      font: 12px Menlo, monospace; color: var(--accent); min-width: 44px; text-align: center;
     }
     #map-overlay {
       position: absolute; inset: 0; pointer-events: none;
@@ -118,6 +289,88 @@
     #map-overlay .keep-mark {
       position: absolute; border: 1px solid rgba(0,255,120,.35);
       pointer-events: none;
+    }
+    #map-overlay.trees-on .keep-mark { display: none; }
+    #tree-layer-canvas {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; image-rendering: pixelated;
+      display: none;
+    }
+    #tree-layer-canvas.on { display: block; }
+    #map-overlay .stamp-box {
+      position: absolute; border: 2px solid #ff4dc8;
+      box-shadow: 0 0 0 1px rgba(255,255,255,.35), inset 0 0 0 1px rgba(255,80,200,.25);
+      background: rgba(255, 64, 180, 0.08);
+      pointer-events: none; border-radius: 2px;
+    }
+    #map-overlay .stamp-box .stamp-label {
+      position: absolute; left: 2px; top: 2px;
+      font: 10px/1.2 Menlo, monospace; color: #ffb3e6;
+      background: rgba(40,0,30,.75); padding: 2px 4px; border-radius: 3px;
+      white-space: nowrap; pointer-events: none;
+    }
+    #map-overlay.trees-on .stamp-box { pointer-events: auto; cursor: pointer; }
+    #map-overlay .stamp-box:hover {
+      background: rgba(255, 64, 180, 0.18);
+      border-color: #ff9adf;
+    }
+    #map-overlay .stamp-box.sel {
+      border-color: #fff; background: rgba(255, 120, 200, 0.22);
+    }
+    button#btn-tree-layer.on {
+      background: #5a1a48; border-color: #ff4dc8; color: #ffb3e6;
+    }
+    /* Stamp switch modal */
+    #stamp-modal {
+      display: none; position: fixed; inset: 0; background: rgba(0,0,0,.65);
+      z-index: 60; align-items: center; justify-content: center;
+    }
+    #stamp-modal.open { display: flex; }
+    .stamp-modal-card {
+      background: #1a1a30; border: 1px solid #555; border-radius: 10px;
+      width: min(880px, 96vw); max-height: 88vh; display: flex; flex-direction: column;
+      box-shadow: 0 12px 40px #000a;
+    }
+    .stamp-modal-card header {
+      padding: 12px 16px; border-bottom: 1px solid #333;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .stamp-modal-body { padding: 12px; overflow: auto; flex: 1; }
+    #stamp-switch-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px;
+    }
+    .stamp-switch-card {
+      background: #12122a; border: 1px solid #444; border-radius: 8px;
+      padding: 8px; cursor: pointer; text-align: left;
+    }
+    .stamp-switch-card:hover, .stamp-switch-card.sel { border-color: #ff4dc8; background: #2a1530; }
+    .stamp-switch-card img {
+      width: 100%; height: auto; image-rendering: pixelated;
+      background: #0a0a18; border-radius: 4px;
+    }
+    .stamp-switch-card .nm { font-weight: 600; margin-top: 6px; }
+    .stamp-switch-card .sub { font-size: 11px; color: var(--muted); }
+    .stamp-nudge {
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      margin: 0 0 12px; padding: 10px 12px;
+      background: #12122a; border: 1px solid #444; border-radius: 8px;
+    }
+    .stamp-nudge .nudge-meta {
+      font: 12px Menlo, monospace; color: #9cf; min-width: 160px;
+    }
+    .nudge-pad {
+      display: grid; grid-template-columns: 40px 40px 40px; grid-template-rows: 36px 36px 36px;
+      gap: 4px; justify-items: center; align-items: center;
+    }
+    .nudge-pad button {
+      width: 40px; height: 36px; padding: 0; font-size: 16px; font-weight: 700;
+    }
+    .nudge-pad .nudge-up { grid-column: 2; grid-row: 1; }
+    .nudge-pad .nudge-left { grid-column: 1; grid-row: 2; }
+    .nudge-pad .nudge-right { grid-column: 3; grid-row: 2; }
+    .nudge-pad .nudge-down { grid-column: 2; grid-row: 3; }
+    .nudge-pad .nudge-label {
+      grid-column: 2; grid-row: 2; font-size: 10px; color: var(--muted);
     }
     /* Stamps */
     #stamp-grid {
@@ -166,12 +419,66 @@
     .tile-opt:hover, .tile-opt.sel { border-color: var(--accent); background: #1c2a44; }
     .tile-opt img { width: 40px; height: 40px; image-rendering: pixelated; }
     .tile-opt .n { font: 11px Menlo, monospace; color: #ddd; }
+    .tile-preview-row {
+      display: flex; gap: 16px; align-items: stretch; margin-bottom: 12px;
+    }
+    .tile-preview {
+      flex: 1; background: #101020; border: 1px solid #444; border-radius: 8px;
+      padding: 10px; text-align: center;
+    }
+    .tile-preview .label {
+      font-size: 11px; color: var(--muted); text-transform: uppercase;
+      letter-spacing: .04em; margin-bottom: 8px;
+    }
+    .tile-preview img {
+      width: 96px; height: 96px; image-rendering: pixelated;
+      background: #0a0a18; border: 1px solid #333; border-radius: 4px;
+    }
+    .tile-preview.selected img {
+      width: 128px; height: 128px; border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(119,170,255,.25);
+    }
+    .tile-preview .id {
+      font: 13px Menlo, monospace; color: #ff6; margin-top: 8px;
+    }
+    .tile-preview.selected .id { color: var(--accent); }
     .modal-actions { display: flex; gap: 8px; padding: 12px; border-top: 1px solid #333; }
     .legend span { margin-right: 12px; }
     .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; }
     .status { color: var(--muted); font-size: 12px; }
     .status.err { color: #f88; }
     .status.ok { color: #8f8; }
+    /* 5×5 zoomed tile tooltip */
+    #tile-tip {
+      display: none; position: fixed; z-index: 80;
+      background: #0e0e1c; border: 1px solid #6af;
+      border-radius: 8px; padding: 8px;
+      box-shadow: 0 8px 28px #000c; pointer-events: none;
+      image-rendering: pixelated;
+    }
+    #tile-tip.open { display: block; }
+    #tile-tip .tip-meta {
+      font: 11px Menlo, monospace; color: #9cf; margin-bottom: 6px;
+      white-space: nowrap;
+    }
+    #tile-tip .tip-grid {
+      display: grid; grid-template-columns: repeat(5, var(--tip-cell, 28px));
+      gap: 0; border: 1px solid #445; background: #080812;
+    }
+    #tile-tip .tip-cell {
+      width: var(--tip-cell, 28px); height: var(--tip-cell, 28px);
+      border: 1px solid #2a2a40; background: #12122a;
+      image-rendering: pixelated; position: relative;
+    }
+    #tile-tip .tip-cell.center { outline: 2px solid #7af; z-index: 1; }
+    #tile-tip .tip-cell img {
+      width: 100%; height: 100%; image-rendering: pixelated; display: block;
+    }
+    #tile-tip .tip-cell .t {
+      position: absolute; left: 1px; top: 1px;
+      font: 8px/1 Menlo, monospace; color: #ff6;
+      text-shadow: 0 0 2px #000;
+    }
   </style>
 </head>
 <body data-page="{{ page }}">
@@ -182,6 +489,7 @@
   </header>
   <nav class="tabs">
     <a href="?page=map" data-page="map">Map</a>
+    <a href="?page=builder" data-page="builder">Builder</a>
     <a href="?page=stamps" data-page="stamps">Stamps</a>
     <a href="?page=combos" data-page="combos">Combos</a>
     <a href="?page=learn" data-page="learn">Learn</a>
@@ -189,14 +497,24 @@
 
   <!-- MAP -->
   <div class="page" id="page-map">
-    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+    <div class="map-main">
       <div class="toolbar">
-        <button class="primary" id="btn-repack">Repack from sheet</button>
+        <button class="primary" id="btn-paint-builder" title="Paint every map tree with the builder rules">Paint builder</button>
+        <button id="btn-repack">Repack from sheet</button>
         <button id="btn-reload">Reload grid</button>
         <button id="btn-map-preview">Preview</button>
         <button id="btn-map-print">Print</button>
         <button id="btn-map-learn">Learn &amp; Reprint</button>
+        <button class="primary" id="btn-map-learn-pending" hidden title="Save the tile corrections you just made">Learn</button>
         <button class="danger" id="btn-map-clear">Clear edits</button>
+        <button id="btn-tree-layer" title="Pink tree tiles + stamp borders. Shift+click a stamp to switch it.">Tree layer</button>
+        <div class="zoom-bar" title="Ctrl/⌘ + scroll to zoom">
+          <button type="button" id="btn-zoom-out" aria-label="Zoom out">−</button>
+          <span id="map-zoom-label">100%</span>
+          <button type="button" id="btn-zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" id="btn-zoom-reset">100%</button>
+        </div>
+        <button id="btn-aside-toggle" title="Collapse / expand right panel" aria-pressed="false">Panel ▸</button>
         <label class="hint">aseprite
           <input type="text" id="map-ase-path" placeholder="path to world .aseprite" />
         </label>
@@ -204,11 +522,13 @@
       <div id="map-wrap">
         <div id="map-stage">
           <img class="preview" id="map-preview-img" alt="map preview" />
+          <canvas id="tree-layer-canvas" width="960" height="960"></canvas>
           <div id="map-overlay"></div>
         </div>
       </div>
     </div>
-    <aside>
+    <aside id="map-aside">
+      <button type="button" class="aside-edge-toggle" id="btn-aside-edge" title="Collapse / expand right panel">PANEL</button>
       <h2>Formation counts</h2>
       <div id="map-counts">(load map…)</div>
       <h2 class="aside-block">KEEP list</h2>
@@ -217,7 +537,52 @@
       <div id="map-notes"></div>
       <h2 class="aside-block">Overrides</h2>
       <div id="map-overrides">(none)</div>
+      <h2 class="aside-block">Canopy mid (complete)</h2>
+      <div id="map-anatomy" style="font:12px/1.5 Menlo,monospace;color:#fc9;white-space:pre-wrap">8–13 · 16–21 · 24–29 · 32–36 · 39–44</div>
     </aside>
+  </div>
+
+  <!-- BUILDER -->
+  <div class="page" id="page-builder">
+    <div class="map-main">
+      <div class="toolbar">
+        <button class="primary" id="btn-builder-reset">Reset to single</button>
+        <button id="btn-builder-undo">Undo</button>
+        <button id="btn-builder-pos" class="on" type="button" title="Hide add-tree positions so you can select a tree">POS</button>
+        <span class="hint" id="builder-hint">POS on — click a <b style="color:#7af">border slot</b> to add a tree</span>
+      </div>
+      <div id="builder-wrap">
+        <div id="builder-stage">
+          <img id="builder-preview" alt="builder preview" />
+          <div id="builder-overlay"></div>
+        </div>
+      </div>
+    </div>
+    <aside id="builder-aside">
+      <h2>Placed KEEPs</h2>
+      <div id="builder-keeps" style="font:12px Menlo,monospace;color:#cfc;white-space:pre-wrap">(single @ 0,0)</div>
+      <h2 class="aside-block">Available borders</h2>
+      <div id="builder-borders" style="font:12px Menlo,monospace;color:#9cf;white-space:pre-wrap"></div>
+      <h2 class="aside-block">Overlaps</h2>
+      <div id="builder-overlaps" style="font:12px Menlo,monospace;color:#fc9;white-space:pre-wrap">(none)</div>
+      <div class="hint">Yellow = overlapping layers — click to pick granular combo</div>
+      <div class="hint">Eyes 48–49 left, 50–51 right. Open on S trees. Closed on N trees once those tiles are on the sheet.</div>
+      <h2 class="aside-block">Selected pieces</h2>
+      <div id="builder-pieces" style="font:12px Menlo,monospace;color:#9f9;white-space:pre-wrap">(turn POS off, then click a tree)</div>
+      <h2 class="aside-block">Dirs</h2>
+      <div class="hint">E/W ±6 · SE/SW/NE/NW dy±5 dx±3</div>
+    </aside>
+  </div>
+
+  <div id="overlap-modal">
+    <div class="overlap-modal-card">
+      <header style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <h1 id="overlap-modal-title" style="font-size:15px;margin:0">Overlap combo</h1>
+        <button type="button" id="overlap-modal-close">Close</button>
+      </header>
+      <p class="hint" id="overlap-modal-hint">Pick a granular combo for this overlapping area.</p>
+      <div id="overlap-combo-list"></div>
+    </div>
   </div>
 
   <!-- STAMPS -->
@@ -228,6 +593,8 @@
     <aside>
       <h2>Stamp detail</h2>
       <div id="stamp-detail">Click a stamp to inspect atlas origin, KEEP offsets, and tile-id grid.</div>
+      <h2 class="aside-block">Tree anatomy</h2>
+      <div id="stamp-anatomy" style="font:12px/1.5 Menlo,monospace;color:#fc9;white-space:pre-wrap">(load…)</div>
     </aside>
   </div>
 
@@ -278,6 +645,38 @@
     </div>
   </div>
 
+  <div id="tile-tip" aria-hidden="true">
+    <div class="tip-meta" id="tile-tip-meta"></div>
+    <div class="tip-grid" id="tile-tip-grid"></div>
+  </div>
+
+  <div id="stamp-modal">
+    <div class="stamp-modal-card">
+      <header>
+        <h1 id="stamp-modal-title" style="font-size:15px;margin:0">Switch stamp</h1>
+        <button type="button" id="stamp-modal-close">Close</button>
+      </header>
+      <div class="stamp-modal-body">
+        <p class="hint" id="stamp-modal-hint">Shift+click a bordered group. Nudge with arrows, or pick a replacement stamp.</p>
+        <div class="stamp-nudge">
+          <div class="nudge-meta" id="stamp-nudge-meta">origin (—, —)</div>
+          <div class="nudge-pad" title="Shift stamp 1 tile">
+            <button type="button" class="nudge-up" id="btn-nudge-up" aria-label="Shift up">↑</button>
+            <button type="button" class="nudge-left" id="btn-nudge-left" aria-label="Shift left">←</button>
+            <span class="nudge-label">1 tile</span>
+            <button type="button" class="nudge-right" id="btn-nudge-right" aria-label="Shift right">→</button>
+            <button type="button" class="nudge-down" id="btn-nudge-down" aria-label="Shift down">↓</button>
+          </div>
+        </div>
+        <div id="stamp-switch-grid"></div>
+      </div>
+      <div class="modal-actions">
+        <button class="primary" id="btn-stamp-apply" disabled>Apply stamp to group</button>
+        <button type="button" id="btn-stamp-cancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <div id="modal">
     <div class="modal-card">
       <header>
@@ -285,11 +684,24 @@
         <button type="button" id="modal-close">Close</button>
       </header>
       <div class="modal-body">
-        <input id="search" type="text" placeholder="Type tile number… (e.g. 186)" autocomplete="off" />
+        <div class="tile-preview-row">
+          <div class="tile-preview" id="preview-current-box">
+            <div class="label">Current</div>
+            <img id="preview-current" alt="current" />
+            <div class="id" id="preview-current-id">—</div>
+          </div>
+          <div class="tile-preview selected" id="preview-selected-box">
+            <div class="label">Selected (before apply)</div>
+            <img id="preview-selected" alt="selected" />
+            <div class="id" id="preview-selected-id">—</div>
+          </div>
+        </div>
+        <input id="search" type="text" placeholder="Type tile number… (e.g. 84)" autocomplete="off" />
         <div id="tile-list"></div>
       </div>
       <div class="modal-actions">
         <button class="primary" id="btn-apply" disabled>Apply selected</button>
+        <button class="primary" id="btn-learn-correction" hidden>Learn</button>
         <button id="btn-clear-cell">Revert cell</button>
       </div>
     </div>
@@ -304,6 +716,20 @@
     let selectedTid = null;
     let activeCfg = 'FOUR';
     let editContext = 'combos'; // or 'map'
+    let mapZoom = 1;
+    let modalCurrentTid = 0;
+    const MAP_BASE_PX = 8;
+    const TIP_CELL = 28; // zoomed cell size in tooltip (5×5 grid)
+    let tipHideTimer = null;
+    const tileTip = document.getElementById('tile-tip');
+    const tileTipMeta = document.getElementById('tile-tip-meta');
+    const tileTipGrid = document.getElementById('tile-tip-grid');
+    let treeLayerOn = false;
+    let stampCatalog = [];
+    let stampByName = {};
+    let activePlacementIndex = null;
+    let selectedStampName = null;
+    const stampModal = document.getElementById('stamp-modal');
 
     const gridEl = document.getElementById('grid');
     const overridesEl = document.getElementById('overrides');
@@ -416,6 +842,8 @@
       mapState = await r.json();
       const ase = document.getElementById('map-ase-path');
       if (ase && mapState.source) ase.value = mapState.source;
+      const img = document.getElementById('map-preview-img');
+      if (img) delete img.dataset.sig;
       renderMapSidebar();
       renderMapStage();
     }
@@ -439,6 +867,130 @@
       document.getElementById('map-overrides').textContent = ok.length
         ? ok.map(k => `${k} → ${ov[k]}`).join('\n')
         : '(none)';
+      const pending = document.getElementById('btn-map-learn-pending');
+      if (pending) pending.hidden = ok.length === 0;
+    }
+
+    function setMapZoom(z, anchorClientX, anchorClientY) {
+      const wrap = document.getElementById('map-wrap');
+      const prev = mapZoom;
+      mapZoom = Math.round(Math.min(6, Math.max(0.5, z)) * 100) / 100;
+      const label = document.getElementById('map-zoom-label');
+      if (label) label.textContent = Math.round(mapZoom * 100) + '%';
+      if (!mapState) return;
+      // Keep cursor point stable while zooming
+      let sx = wrap.scrollLeft, sy = wrap.scrollTop;
+      if (anchorClientX != null && wrap) {
+        const wr = wrap.getBoundingClientRect();
+        const relX = anchorClientX - wr.left + wrap.scrollLeft;
+        const relY = anchorClientY - wr.top + wrap.scrollTop;
+        const ratio = mapZoom / prev;
+        sx = relX * ratio - (anchorClientX - wr.left);
+        sy = relY * ratio - (anchorClientY - wr.top);
+      }
+      renderMapStage();
+      wrap.scrollLeft = sx;
+      wrap.scrollTop = sy;
+    }
+
+    function stampSize(name) {
+      const s = stampByName[name];
+      if (s) return { gw: s.gw || 8, gh: s.gh || 10 };
+      return { gw: 8, gh: 10 };
+    }
+
+    function placementBBox(pl) {
+      const name = pl.stamp || pl.note || 'single';
+      const { gw, gh } = stampSize(name);
+      const oy = (pl.origin && pl.origin[0]) || 0;
+      const ox = (pl.origin && pl.origin[1]) || 0;
+      // Prefer explicit size from replace API
+      return {
+        y0: oy, x0: ox,
+        y1: oy + (pl.gh || gh),
+        x1: ox + (pl.gw || gw),
+        gw: pl.gw || gw,
+        gh: pl.gh || gh,
+      };
+    }
+
+    function findPlacementAt(gy, gx) {
+      const list = mapState.placements || [];
+      // Reverse: south/later stamps paint on top
+      for (let i = list.length - 1; i >= 0; i--) {
+        const pl = list[i];
+        const b = placementBBox(pl);
+        if (gy >= b.y0 && gy < b.y1 && gx >= b.x0 && gx < b.x1) {
+          // Prefer hit if this cell is actually a tree tile in the group footprint
+          if (tidAt(gy, gx) > 0 || (pl.keeps || []).some(k => k[0] === gy && k[1] === gx)) {
+            return { index: i, placement: pl, bbox: b };
+          }
+        }
+      }
+      // Fallback: any bbox containing the cell
+      for (let i = list.length - 1; i >= 0; i--) {
+        const pl = list[i];
+        const b = placementBBox(pl);
+        if (gy >= b.y0 && gy < b.y1 && gx >= b.x0 && gx < b.x1) {
+          return { index: i, placement: pl, bbox: b };
+        }
+      }
+      return null;
+    }
+
+    function drawTreeLayerCanvas(rows, cols, px) {
+      const canvas = document.getElementById('tree-layer-canvas');
+      if (!canvas) return;
+      const w = cols * MAP_BASE_PX;
+      const h = rows * MAP_BASE_PX;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      canvas.style.width = (cols * px) + 'px';
+      canvas.style.height = (rows * px) + 'px';
+      canvas.classList.toggle('on', treeLayerOn);
+      if (!treeLayerOn) return;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(255, 64, 180, 0.35)';
+      const grid = mapState.grid || [];
+      for (let y = 0; y < rows; y++) {
+        const row = grid[y] || [];
+        for (let x = 0; x < cols; x++) {
+          if ((row[x] || 0) > 0) {
+            ctx.fillRect(x * MAP_BASE_PX, y * MAP_BASE_PX, MAP_BASE_PX, MAP_BASE_PX);
+          }
+        }
+      }
+    }
+
+    function renderStampBoxes(overlay, px) {
+      const list = mapState.placements || [];
+      list.forEach((pl, index) => {
+        const b = placementBBox(pl);
+        const box = document.createElement('div');
+        box.className = 'stamp-box' + (index === activePlacementIndex ? ' sel' : '');
+        box.dataset.index = String(index);
+        box.style.left = (b.x0 * px) + 'px';
+        box.style.top = (b.y0 * px) + 'px';
+        box.style.width = (b.gw * px) + 'px';
+        box.style.height = (b.gh * px) + 'px';
+        const lab = document.createElement('div');
+        lab.className = 'stamp-label';
+        lab.textContent = `${pl.stamp || pl.note || '?'}  #${index}`;
+        box.appendChild(lab);
+        box.title = `Shift+click to switch stamp · ${pl.stamp || pl.note} @ (${b.y0},${b.x0})`;
+        // Shift+click handled on stage; also allow direct shift+click on box
+        box.addEventListener('click', (e) => {
+          if (!e.shiftKey) return;
+          e.preventDefault();
+          e.stopPropagation();
+          hideTileTip();
+          openStampSwitchModal(index);
+        });
+        overlay.appendChild(box);
+      });
     }
 
     function renderMapStage() {
@@ -447,11 +999,18 @@
       const overlay = document.getElementById('map-overlay');
       const rows = mapState.rows || 120;
       const cols = mapState.cols || 120;
-      const px = 8; // preview is 8px/tile → 960×960
+      const px = MAP_BASE_PX * mapZoom;
       img.style.width = (cols * px) + 'px';
       img.style.height = (rows * px) + 'px';
-      img.src = `/out/map_preview.png?t=${Date.now()}`;
+      if (!img.dataset.loaded || img.dataset.sig !== String(mapState.nz) + ':' + String(Object.keys(mapState.overrides || {}).length)) {
+        img.src = `/out/map_preview.png?t=${Date.now()}`;
+        img.dataset.loaded = '1';
+        img.dataset.sig = String(mapState.nz) + ':' + String(Object.keys(mapState.overrides || {}).length);
+      }
       overlay.innerHTML = '';
+      overlay.classList.toggle('trees-on', treeLayerOn);
+      drawTreeLayerCanvas(rows, cols, px);
+
       const ov = mapState.overrides || {};
       for (const key of Object.keys(ov)) {
         const [y, x] = key.split(',').map(Number);
@@ -463,29 +1022,151 @@
         m.style.height = px + 'px';
         overlay.appendChild(m);
       }
-      // light KEEP markers (origins only)
-      for (const k of (mapState.keeps || []).slice(0, 200)) {
-        const m = document.createElement('div');
-        m.className = 'keep-mark';
-        m.style.left = (k[1] * px) + 'px';
-        m.style.top = (k[0] * px) + 'px';
-        m.style.width = (8 * px) + 'px';
-        m.style.height = (10 * px) + 'px';
-        overlay.appendChild(m);
+      if (!treeLayerOn) {
+        for (const k of (mapState.keeps || []).slice(0, 200)) {
+          const m = document.createElement('div');
+          m.className = 'keep-mark';
+          m.style.left = (k[1] * px) + 'px';
+          m.style.top = (k[0] * px) + 'px';
+          m.style.width = (8 * px) + 'px';
+          m.style.height = (10 * px) + 'px';
+          overlay.appendChild(m);
+        }
+      } else {
+        renderStampBoxes(overlay, px);
       }
-      stage.onclick = (e) => {
+
+      const cellAt = (clientX, clientY) => {
         const r = stage.getBoundingClientRect();
         const scaleX = (cols * px) / r.width;
         const scaleY = (rows * px) / r.height;
-        const gx = Math.floor((e.clientX - r.left) * scaleX / px);
-        const gy = Math.floor((e.clientY - r.top) * scaleY / px);
-        if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) return;
-        const c = mapState.cells.find(x => x.y === gy && x.x === gx) || {
-          y: gy, x: gx, tid: 0, key: `${gy},${gx}`, role: 'MAP', oy: gy, ox: gx,
+        const gx = Math.floor((clientX - r.left) * scaleX / px);
+        const gy = Math.floor((clientY - r.top) * scaleY / px);
+        if (gx < 0 || gy < 0 || gx >= cols || gy >= rows) return null;
+        return mapState.cells.find(x => x.y === gy && x.x === gx) || {
+          y: gy, x: gx, tid: tidAt(gy, gx), key: `${gy},${gx}`, role: 'MAP', oy: gy, ox: gx,
         };
+      };
+      stage.onmousemove = (e) => {
+        const c = cellAt(e.clientX, e.clientY);
+        if (!c) { hideTileTip(); return; }
+        showMapNeighborhoodTip(c.y, c.x, e.clientX, e.clientY);
+      };
+      stage.onmouseleave = () => hideTileTip();
+      stage.onclick = (e) => {
+        const c = cellAt(e.clientX, e.clientY);
+        if (!c) return;
+        hideTileTip();
+        // Shift+click → stamp group switcher (when tree layer on, or always)
+        if (e.shiftKey) {
+          const hit = findPlacementAt(c.y, c.x);
+          if (hit) {
+            openStampSwitchModal(hit.index);
+            return;
+          }
+          setStatus('No stamp group under cursor', 'err');
+          return;
+        }
         editContext = 'map';
         openModal(c);
       };
+    }
+
+    function tidAt(y, x) {
+      if (!mapState) return 0;
+      if (mapState.grid && mapState.grid[y]) return mapState.grid[y][x] || 0;
+      const hit = mapState.cells && mapState.cells.find(c => c.y === y && c.x === x);
+      return hit ? (hit.tid || 0) : 0;
+    }
+
+    function placeTileTip(clientX, clientY) {
+      const pad = 16;
+      const tw = tileTip.offsetWidth || 180;
+      const th = tileTip.offsetHeight || 180;
+      let left = clientX + pad;
+      let top = clientY + pad;
+      if (left + tw > window.innerWidth - 8) left = clientX - tw - pad;
+      if (top + th > window.innerHeight - 8) top = clientY - th - pad;
+      tileTip.style.left = Math.max(8, left) + 'px';
+      tileTip.style.top = Math.max(8, top) + 'px';
+    }
+
+    function hideTileTip() {
+      if (tipHideTimer) clearTimeout(tipHideTimer);
+      tipHideTimer = setTimeout(() => {
+        tileTip.classList.remove('open');
+        tileTip.setAttribute('aria-hidden', 'true');
+      }, 40);
+    }
+
+    function showTileTipGrid(cells5x5, meta, clientX, clientY, centerTid) {
+      if (tipHideTimer) clearTimeout(tipHideTimer);
+      tileTip.style.setProperty('--tip-cell', TIP_CELL + 'px');
+      tileTipMeta.textContent = meta;
+      tileTipGrid.innerHTML = '';
+      tileTipGrid.style.gridTemplateColumns = `repeat(5, ${TIP_CELL}px)`;
+      for (let i = 0; i < 25; i++) {
+        const cy = Math.floor(i / 5), cx = i % 5;
+        const tid = cells5x5[i] || 0;
+        const cell = document.createElement('div');
+        cell.className = 'tip-cell' + (cy === 2 && cx === 2 ? ' center' : '');
+        if (tid > 0) {
+          const img = document.createElement('img');
+          img.src = `/tiles/${tid}.png`;
+          img.alt = String(tid);
+          cell.appendChild(img);
+          const t = document.createElement('span');
+          t.className = 't';
+          t.textContent = tid;
+          cell.appendChild(t);
+        }
+        tileTipGrid.appendChild(cell);
+      }
+      tileTip.classList.add('open');
+      tileTip.setAttribute('aria-hidden', 'false');
+      placeTileTip(clientX, clientY);
+    }
+
+    function showMapNeighborhoodTip(gy, gx, clientX, clientY) {
+      const rows = mapState.rows || 120;
+      const cols = mapState.cols || 120;
+      const cells = [];
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const y = gy + dy, x = gx + dx;
+          if (y < 0 || x < 0 || y >= rows || x >= cols) cells.push(0);
+          else cells.push(tidAt(y, x));
+        }
+      }
+      const center = cells[12] || 0;
+      showTileTipGrid(
+        cells,
+        `(${gy},${gx})  tid ${center}  ·  5×5 zoom`,
+        clientX, clientY, center,
+      );
+    }
+
+    function showPickerTileTip(tid, clientX, clientY) {
+      // One tile zoomed to the same footprint as the map 5×5 tip
+      if (tipHideTimer) clearTimeout(tipHideTimer);
+      const side = TIP_CELL * 5;
+      tileTipMeta.textContent = `tile ${tid}  ·  zoomed preview`;
+      tileTipGrid.innerHTML = '';
+      tileTipGrid.style.gridTemplateColumns = '1fr';
+      const cell = document.createElement('div');
+      cell.className = 'tip-cell center';
+      cell.style.width = side + 'px';
+      cell.style.height = side + 'px';
+      if (tid > 0) {
+        const img = document.createElement('img');
+        img.src = `/tiles/${tid}.png`;
+        img.alt = String(tid);
+        cell.appendChild(img);
+      }
+      tileTipGrid.appendChild(cell);
+      tileTip.classList.add('open');
+      tileTip.setAttribute('aria-hidden', 'false');
+      placeTileTip(clientX, clientY);
     }
 
     /* ---------- Stamps ---------- */
@@ -506,6 +1187,24 @@
         card.addEventListener('click', () => showStampDetail(s, card));
         grid.appendChild(card);
       }
+      try {
+        const ar = await fetch('/api/anatomy');
+        const a = await ar.json();
+        const mid = (a.canopy_mid_complete && a.canopy_mid_complete.bands) || [];
+        const lines = [
+          'MID canopy = how we COMPLETE overlaps:',
+          ...mid.map(b => `  row ${b.row}: ${b.ids.join('–').replace(/,/g,' ')}  (${b.ids[0]}–${b.ids[b.ids.length-1]})`),
+          '',
+          'Rim edges stay outside; connectors ≥72 for joins.',
+        ];
+        // prettier mid lines
+        const el = document.getElementById('stamp-anatomy');
+        if (el) {
+          el.textContent = 'MID canopy = how we COMPLETE overlaps:\n' +
+            mid.map(b => `  ${b.ids[0]}–${b.ids[b.ids.length-1]}  (${b.role})`).join('\n') +
+            '\n\nRim: 7/14, 15/22, 23/30, 31/37, 38/45\nConnectors: 72–90';
+        }
+      } catch (_) { /* optional */ }
     }
 
     function showStampDetail(s, card) {
@@ -527,15 +1226,49 @@
     }
 
     /* ---------- Modal / edits ---------- */
+    function setTilePreview(imgEl, idEl, tid) {
+      if (tid == null || tid < 0) {
+        imgEl.removeAttribute('src');
+        imgEl.alt = 'empty';
+        idEl.textContent = 'empty';
+        return;
+      }
+      imgEl.src = `/tiles/${tid}.png`;
+      imgEl.alt = String(tid);
+      idEl.textContent = String(tid);
+    }
+
+    function updateModalPreviews() {
+      setTilePreview(
+        document.getElementById('preview-current'),
+        document.getElementById('preview-current-id'),
+        modalCurrentTid,
+      );
+      const sel = selectedTid;
+      const selImg = document.getElementById('preview-selected');
+      const selId = document.getElementById('preview-selected-id');
+      const learnBtn = document.getElementById('btn-learn-correction');
+      const changed = sel != null && sel !== modalCurrentTid;
+      if (learnBtn) learnBtn.hidden = !changed;
+      if (sel == null) {
+        setTilePreview(selImg, selId, modalCurrentTid);
+        selId.textContent = (modalCurrentTid ?? '—') + ' (unchanged)';
+      } else {
+        setTilePreview(selImg, selId, sel);
+      }
+    }
+
     function openModal(c) {
       activeKey = c.key;
-      selectedTid = c.tid;
+      modalCurrentTid = c.tid || 0;
+      selectedTid = null;
       document.getElementById('modal-title').textContent =
         `Change tile — ${c.role || 'empty'} grid(${c.y},${c.x})` +
         (c.oy != null ? `  oy${c.oy} ox${c.ox}` : '') +
         `  current ${c.tid}`;
       search.value = '';
       btnApply.disabled = true;
+      updateModalPreviews();
       renderTileOptions('');
       modal.classList.add('open');
       search.focus();
@@ -558,9 +1291,14 @@
         const opt = document.createElement('div');
         opt.className = 'tile-opt' + (id === selectedTid ? ' sel' : '');
         opt.innerHTML = `<img src="/tiles/${id}.png" alt="${id}" /><div class="n">${id}</div>`;
+        opt.addEventListener('mouseenter', (e) => showPickerTileTip(id, e.clientX, e.clientY));
+        opt.addEventListener('mousemove', (e) => showPickerTileTip(id, e.clientX, e.clientY));
+        opt.addEventListener('mouseleave', () => hideTileTip());
         opt.addEventListener('click', () => {
           selectedTid = id;
           btnApply.disabled = false;
+          updateModalPreviews();
+          hideTileTip();
           renderTileOptions(search.value);
         });
         tileList.appendChild(opt);
@@ -573,6 +1311,7 @@
       if (Number.isInteger(n) && tileIds.includes(n)) {
         selectedTid = n;
         btnApply.disabled = false;
+        updateModalPreviews();
       }
     });
     search.addEventListener('keydown', (e) => {
@@ -614,6 +1353,8 @@
     }
 
     document.getElementById('btn-apply').addEventListener('click', applySelected);
+    document.getElementById('btn-learn-correction')?.addEventListener('click', learnAfterCorrection);
+    document.getElementById('btn-map-learn-pending')?.addEventListener('click', () => learnReprint('MAP', false, false));
     document.getElementById('btn-clear-cell').addEventListener('click', revertCell);
     document.getElementById('modal-close').addEventListener('click', closeModal);
     modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
@@ -637,25 +1378,55 @@
       await loadGrid();
     });
 
-    async function learnReprint(cfg, doPrint) {
+    async function learnReprint(cfg, doPrint, openPreview) {
+      if (openPreview === undefined) openPreview = true;
       setStatus('Learning…');
       const r = await fetch('/api/learn_reprint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cfg, print: doPrint }),
+        body: JSON.stringify({ cfg, print: !!doPrint, preview: !!openPreview }),
       });
       const j = await r.json();
-      const text = JSON.stringify(j.learned, null, 2) + (j.print ? `\n\n${j.print}` : '\n\nPreview opened.');
+      const n = (j.learned && (j.learned.n_cells
+        || Object.keys(j.learned.n_remap || {}).length
+        + Object.keys(j.learned.s_remap || {}).length
+        || Object.keys(j.learned.map_cells || {}).length)) || 0;
+      const text = JSON.stringify(j.learned, null, 2)
+        + (j.print ? `\n\n${j.print}` : openPreview ? '\n\nPreview opened.' : `\n\nLearned ${n} correction(s).`);
       if (learnedEl) learnedEl.textContent = text;
       const lv = document.getElementById('learn-view');
       if (lv) lv.textContent = text;
-      setStatus(doPrint ? 'Learned + printed' : 'Learned + preview', 'ok');
+      setStatus(doPrint ? 'Learned + printed' : `Learned ${n} correction(s)`, 'ok');
       return j;
+    }
+
+    async function learnAfterCorrection() {
+      if (activeKey == null || selectedTid == null || selectedTid === modalCurrentTid) return;
+      const cfg = currentEditCfg();
+      await applySelected();
+      await learnReprint(cfg, false, false);
     }
     document.getElementById('btn-learn')?.addEventListener('click', () => learnReprint(cfgName(), true));
     document.getElementById('btn-preview')?.addEventListener('click', () => learnReprint(cfgName(), false));
 
     /* ---------- Map actions ---------- */
+    document.getElementById('btn-paint-builder')?.addEventListener('click', async () => {
+      setStatus('Painting map with builder…');
+      const ase = document.getElementById('map-ase-path')?.value?.trim();
+      const r = await fetch('/api/paint_builder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ map_ase: ase || undefined }),
+      });
+      const j = await r.json();
+      if (!j.ok) {
+        setStatus(j.error || 'builder paint failed', 'err');
+        return;
+      }
+      setStatus(`Builder paint · ${j.alive} trees · ${j.nz} tiles`, 'ok');
+      await loadMap();
+    });
+
     document.getElementById('btn-repack')?.addEventListener('click', async () => {
       setStatus('Repacking from sheet…');
       const ase = document.getElementById('map-ase-path')?.value?.trim();
@@ -718,6 +1489,187 @@
       await loadMap();
     });
 
+    document.getElementById('btn-zoom-in')?.addEventListener('click', () => setMapZoom(mapZoom * 1.25));
+    document.getElementById('btn-zoom-out')?.addEventListener('click', () => setMapZoom(mapZoom / 1.25));
+    document.getElementById('btn-zoom-reset')?.addEventListener('click', () => setMapZoom(1));
+    document.getElementById('map-wrap')?.addEventListener('wheel', (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      setMapZoom(mapZoom * factor, e.clientX, e.clientY);
+    }, { passive: false });
+
+    document.getElementById('btn-tree-layer')?.addEventListener('click', () => {
+      treeLayerOn = !treeLayerOn;
+      document.getElementById('btn-tree-layer').classList.toggle('on', treeLayerOn);
+      setStatus(treeLayerOn
+        ? 'Tree layer on — pink tiles + stamp borders. Shift+click a stamp to switch.'
+        : 'Tree layer off', treeLayerOn ? 'ok' : '');
+      if (mapState) renderMapStage();
+    });
+
+    (function setupAsideToggle() {
+      const aside = document.getElementById('map-aside');
+      const btn = document.getElementById('btn-aside-toggle');
+      const edge = document.getElementById('btn-aside-edge');
+      if (!aside) return;
+      let collapsed = localStorage.getItem('mappie-map-aside-collapsed') === '1';
+      const apply = () => {
+        aside.classList.toggle('collapsed', collapsed);
+        if (btn) {
+          btn.classList.toggle('on', collapsed);
+          btn.setAttribute('aria-pressed', collapsed ? 'true' : 'false');
+          btn.textContent = collapsed ? 'Panel ◂' : 'Panel ▸';
+          btn.title = collapsed ? 'Expand right panel' : 'Collapse right panel';
+        }
+        if (edge) {
+          edge.textContent = collapsed ? 'PANEL' : 'HIDE';
+          edge.title = collapsed ? 'Expand right panel' : 'Collapse right panel';
+        }
+      };
+      const toggle = () => {
+        collapsed = !collapsed;
+        localStorage.setItem('mappie-map-aside-collapsed', collapsed ? '1' : '0');
+        apply();
+      };
+      apply();
+      btn?.addEventListener('click', toggle);
+      edge?.addEventListener('click', toggle);
+    })();
+
+    async function ensureStampCatalog() {
+      if (stampCatalog.length) return;
+      const r = await fetch('/api/stamps');
+      const j = await r.json();
+      stampCatalog = j.stamps || [];
+      stampByName = {};
+      for (const s of stampCatalog) stampByName[s.name] = s;
+    }
+
+    function updateStampNudgeMeta() {
+      const pl = (mapState.placements || [])[activePlacementIndex];
+      const el = document.getElementById('stamp-nudge-meta');
+      if (!el) return;
+      if (!pl) { el.textContent = 'origin (—, —)'; return; }
+      const o = pl.origin || [0, 0];
+      el.textContent = `#${activePlacementIndex} ${pl.stamp || pl.note || '?'} @ (${o[0]}, ${o[1]})`;
+    }
+
+    function openStampSwitchModal(index) {
+      ensureStampCatalog().then(() => {
+        activePlacementIndex = index;
+        selectedStampName = null;
+        const pl = (mapState.placements || [])[index];
+        if (!pl) { setStatus('Missing placement', 'err'); return; }
+        const cur = pl.stamp || pl.note || '?';
+        document.getElementById('stamp-modal-title').textContent =
+          `Stamp #${index} · ${cur} @ (${pl.origin?.[0]},${pl.origin?.[1]})`;
+        document.getElementById('stamp-modal-hint').textContent =
+          `Nudge ↑↓←→ by 1 tile, or pick a replacement stamp. Only this group is redrawn.`;
+        document.getElementById('btn-stamp-apply').disabled = true;
+        updateStampNudgeMeta();
+        const grid = document.getElementById('stamp-switch-grid');
+        grid.innerHTML = '';
+        for (const s of stampCatalog) {
+          const card = document.createElement('div');
+          card.className = 'stamp-switch-card' + (s.name === cur ? ' sel' : '');
+          card.innerHTML = `
+            <img src="/${s.png}?t=1" alt="${s.name}" />
+            <div class="nm">${s.label || s.name}</div>
+            <div class="sub">${s.name} · ${s.gw}×${s.gh} · ${s.desc || ''}</div>
+          `;
+          card.addEventListener('click', () => {
+            selectedStampName = s.name;
+            document.getElementById('btn-stamp-apply').disabled = false;
+            grid.querySelectorAll('.stamp-switch-card').forEach(c => c.classList.remove('sel'));
+            card.classList.add('sel');
+          });
+          grid.appendChild(card);
+        }
+        stampModal.classList.add('open');
+        if (!treeLayerOn) {
+          treeLayerOn = true;
+          document.getElementById('btn-tree-layer')?.classList.add('on');
+          renderMapStage();
+        }
+      });
+    }
+
+    function closeStampModal() {
+      stampModal.classList.remove('open');
+      selectedStampName = null;
+    }
+
+    async function applyStampSwitch() {
+      if (activePlacementIndex == null || !selectedStampName) return;
+      setStatus(`Replacing group #${activePlacementIndex} → ${selectedStampName}…`);
+      const r = await fetch('/api/replace_stamp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          placement_index: activePlacementIndex,
+          new_stamp: selectedStampName,
+        }),
+      });
+      const j = await r.json();
+      if (!j.ok) { setStatus(j.error || 'replace failed', 'err'); return; }
+      setStatus(`Group #${j.placement_index}: ${j.old_stamp} → ${j.new_stamp}`, 'ok');
+      closeStampModal();
+      await loadMap();
+      treeLayerOn = true;
+      document.getElementById('btn-tree-layer')?.classList.add('on');
+      renderMapStage();
+    }
+
+    async function nudgeStamp(dy, dx) {
+      if (activePlacementIndex == null) return;
+      setStatus(`Nudging group #${activePlacementIndex} by (${dy},${dx})…`);
+      const r = await fetch('/api/shift_stamp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          placement_index: activePlacementIndex,
+          dy, dx,
+        }),
+      });
+      const j = await r.json();
+      if (!j.ok) { setStatus(j.error || 'shift failed', 'err'); return; }
+      setStatus(`Group #${j.placement_index} → (${j.origin[0]}, ${j.origin[1]})`, 'ok');
+      await loadMap();
+      treeLayerOn = true;
+      document.getElementById('btn-tree-layer')?.classList.add('on');
+      renderMapStage();
+      updateStampNudgeMeta();
+      // keep modal open for more nudges
+      const pl = (mapState.placements || [])[activePlacementIndex];
+      if (pl) {
+        document.getElementById('stamp-modal-title').textContent =
+          `Stamp #${activePlacementIndex} · ${pl.stamp || pl.note} @ (${pl.origin?.[0]},${pl.origin?.[1]})`;
+      }
+    }
+
+    document.getElementById('stamp-modal-close')?.addEventListener('click', closeStampModal);
+    document.getElementById('btn-stamp-cancel')?.addEventListener('click', closeStampModal);
+    document.getElementById('btn-stamp-apply')?.addEventListener('click', applyStampSwitch);
+    document.getElementById('btn-nudge-up')?.addEventListener('click', () => nudgeStamp(-1, 0));
+    document.getElementById('btn-nudge-down')?.addEventListener('click', () => nudgeStamp(1, 0));
+    document.getElementById('btn-nudge-left')?.addEventListener('click', () => nudgeStamp(0, -1));
+    document.getElementById('btn-nudge-right')?.addEventListener('click', () => nudgeStamp(0, 1));
+    stampModal?.addEventListener('click', (e) => { if (e.target === stampModal) closeStampModal(); });
+    // Arrow keys while stamp modal open
+    document.addEventListener('keydown', (e) => {
+      if (!stampModal?.classList.contains('open')) return;
+      if (activePlacementIndex == null) return;
+      if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+      const map = {
+        ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
+      };
+      const d = map[e.key];
+      if (!d) return;
+      e.preventDefault();
+      nudgeStamp(d[0], d[1]);
+    });
+
     /* ---------- Learn page ---------- */
     document.getElementById('btn-learn-map')?.addEventListener('click', () => learnReprint('MAP', false));
     document.getElementById('btn-learn-combo')?.addEventListener('click', () => learnReprint(cfgName(), false));
@@ -729,13 +1681,297 @@
 
     (async () => {
       await loadTiles();
+      await ensureStampCatalog();
       if (PAGE === 'map') await loadMap();
+      else if (PAGE === 'builder') await builderReset();
       else if (PAGE === 'stamps') await loadStamps();
       else if (PAGE === 'combos') await loadGrid();
       else if (PAGE === 'learn') {
         /* idle until button */
       }
     })();
+
+    /* ---------- Builder ---------- */
+    let builderKeeps = [[0, 0]];
+    let builderHistory = [];
+    let builderState = null;
+    let builderPosOn = true;
+    let builderSelected = null; // "y,x" of the selected KEEP
+
+    // Granular pieces of one tree, in footprint tiles (ox, oy, w, h).
+    // West and east are separate: edges, canopy bases, trunk edges, trunk bases.
+    // Eyes sit inside the trunk bases: 48–49 left, 50–51 right.
+    const TREE_PIECES = [
+      { oy: 0, ox: 1, w: 3, h: 1, kind: 'top', label: 'W top 1–3' },
+      { oy: 0, ox: 4, w: 3, h: 1, kind: 'top', label: 'E top 4–6' },
+      { oy: 1, ox: 0, w: 1, h: 5, kind: 'rim', label: 'W edge' },
+      { oy: 1, ox: 7, w: 1, h: 5, kind: 'rim', label: 'E edge' },
+      { oy: 1, ox: 1, w: 3, h: 5, kind: 'canopy', label: 'W canopy' },
+      { oy: 1, ox: 4, w: 3, h: 5, kind: 'canopy', label: 'E canopy' },
+      { oy: 6, ox: 0, w: 1, h: 2, kind: 'trunk', label: 'W trunk 46/54' },
+      { oy: 6, ox: 7, w: 1, h: 2, kind: 'trunk', label: 'E trunk 53/61' },
+      { oy: 6, ox: 1, w: 3, h: 3, kind: 'trunk', label: 'W trunk base' },
+      { oy: 9, ox: 2, w: 2, h: 1, kind: 'feet', label: '68–69' },
+      { oy: 6, ox: 4, w: 3, h: 3, kind: 'trunk', label: 'E trunk base' },
+      { oy: 9, ox: 4, w: 2, h: 1, kind: 'feet', label: '70–71' },
+      { oy: 6, ox: 2, w: 2, h: 1, kind: 'eye', label: 'L eye' },
+      { oy: 6, ox: 4, w: 2, h: 1, kind: 'eye', label: 'R eye' },
+    ];
+
+    async function builderCompose() {
+      const r = await fetch('/api/builder/compose', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keeps: builderKeeps }),
+      });
+      const j = await r.json();
+      if (!j.ok && j.error) { setStatus(j.error, 'err'); return; }
+      builderState = j;
+      renderBuilder(true);
+      setStatus(`Builder · ${builderKeeps.length} tree(s) · ${j.borders.length} border slot(s)`, 'ok');
+    }
+
+    function renderBuilder(refreshImage) {
+      if (!builderState) return;
+      const img = document.getElementById('builder-preview');
+      const overlay = document.getElementById('builder-overlay');
+      const px = builderState.cell_px || 48; // 8*6
+      // preview is already scaled; map local tile → px
+      const tilePx = px;
+      img.style.width = (builderState.cols * tilePx) + 'px';
+      img.style.height = (builderState.rows * tilePx) + 'px';
+      if (refreshImage) img.src = builderState.preview_url + '?t=' + Date.now();
+      overlay.innerHTML = '';
+
+      const selectedStillThere = (builderState.keeps || []).some(
+        k => k[0] + ',' + k[1] === builderSelected
+      );
+      if (!selectedStillThere) builderSelected = null;
+
+      // placed KEEP boxes (8×10 footprint)
+      for (const k of builderState.keeps) {
+        const ly = k[0] - builderState.origin_world[0];
+        const lx = k[1] - builderState.origin_world[1];
+        const key = k[0] + ',' + k[1];
+        const box = document.createElement('div');
+        box.className = 'keep-box'
+          + (builderPosOn ? '' : ' pick')
+          + (key === builderSelected ? ' sel' : '');
+        box.style.left = (lx * tilePx) + 'px';
+        box.style.top = (ly * tilePx) + 'px';
+        box.style.width = (8 * tilePx) + 'px';
+        box.style.height = (10 * tilePx) + 'px';
+        if (!builderPosOn) {
+          box.title = `Select tree (${k[0]}, ${k[1]})`;
+          box.addEventListener('click', (e) => {
+            e.stopPropagation();
+            builderSelected = key;
+            renderBuilder(false);
+          });
+        }
+        overlay.appendChild(box);
+      }
+
+      // granular piece borders on the selected tree (POS off)
+      if (!builderPosOn && builderSelected) {
+        const parts = builderSelected.split(',').map(Number);
+        const sy = parts[0], sx = parts[1];
+        const ly0 = sy - builderState.origin_world[0];
+        const lx0 = sx - builderState.origin_world[1];
+        for (const p of TREE_PIECES) {
+          const piece = document.createElement('div');
+          piece.className = 'piece-box ' + p.kind;
+          piece.style.left = ((lx0 + p.ox) * tilePx) + 'px';
+          piece.style.top = ((ly0 + p.oy) * tilePx) + 'px';
+          piece.style.width = (p.w * tilePx) + 'px';
+          piece.style.height = (p.h * tilePx) + 'px';
+          piece.title = p.label;
+          if (p.w >= 2 || p.h >= 2) {
+            const lab = document.createElement('div');
+            lab.className = 'piece-lab';
+            lab.textContent = p.label;
+            piece.appendChild(lab);
+          }
+          overlay.appendChild(piece);
+        }
+      }
+
+      // available border slots (POS). Hidden so a tree can be clicked.
+      if (builderPosOn) for (const b of builderState.borders) {
+        const slot = document.createElement('div');
+        slot.className = 'border-slot';
+        slot.style.left = (b.lx * tilePx) + 'px';
+        slot.style.top = (b.ly * tilePx) + 'px';
+        slot.style.width = (8 * tilePx) + 'px';
+        slot.style.height = (10 * tilePx) + 'px';
+        const lab = document.createElement('div');
+        lab.className = 'slot-lab';
+        lab.textContent = (b.dirs || []).join('/') + ` (${b.y},${b.x})`;
+        slot.appendChild(lab);
+        slot.title = `Add tree at (${b.y}, ${b.x}) · ${ (b.dirs||[]).join(', ') }`;
+        slot.addEventListener('click', (e) => {
+          e.stopPropagation();
+          builderAddKeep(b.y, b.x);
+        });
+        overlay.appendChild(slot);
+      }
+
+      // overlapping layer zones (yellow) — click to pick granular combo
+      for (const ov of (builderState.overlaps || [])) {
+        const z = document.createElement('div');
+        z.className = 'overlap-zone';
+        const bb = ov.bbox || {};
+        z.style.left = ((bb.lx || 0) * tilePx) + 'px';
+        z.style.top = ((bb.ly || 0) * tilePx) + 'px';
+        z.style.width = Math.max(tilePx, (bb.lw || 1) * tilePx) + 'px';
+        z.style.height = Math.max(tilePx, (bb.lh || 1) * tilePx) + 'px';
+        const lab = document.createElement('div');
+        lab.className = 'slot-lab';
+        lab.textContent = `${ov.kind} overlap`;
+        z.appendChild(lab);
+        const onlyDefault = (ov.combos || []).length === 1 && ov.combos[0].default;
+        z.title = onlyDefault
+          ? `${ov.kind} overlap — ${ov.combos[0].label} (default, already applied)`
+          : `${ov.kind} overlap — click to choose granular combo`;
+        z.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openOverlapModal(ov);
+        });
+        overlay.appendChild(z);
+      }
+
+      document.getElementById('builder-keeps').textContent =
+        builderState.keeps.map(k => `(${k[0]}, ${k[1]})`).join('\n') || '(none)';
+      document.getElementById('builder-borders').textContent =
+        builderState.borders.map(b =>
+          `(${b.y},${b.x}) ← ${(b.dirs||[]).join(',')} from ${(b.from||[]).map(f=>`(${f[0]},${f[1]})`).join(' ')}`
+        ).join('\n') || '(none — formation closed?)';
+      const ovel = document.getElementById('builder-overlaps');
+      if (ovel) {
+        ovel.textContent = (builderState.overlaps || []).map(o =>
+          `${o.kind} ${o.keeps.map(k=>`(${k[0]},${k[1]})`).join('–')} · ${o.combos.length} combo(s)`
+        ).join('\n') || '(none — add a neighbor tree)';
+      }
+      const piecesEl = document.getElementById('builder-pieces');
+      if (piecesEl) {
+        if (builderPosOn || !builderSelected) {
+          piecesEl.textContent = builderPosOn
+            ? '(turn POS off, then click a tree)'
+            : '(click a tree)';
+        } else {
+          piecesEl.textContent = `tree ${builderSelected}\n` +
+            TREE_PIECES.map(p => `${p.label}  oy${p.oy} ox${p.ox} ${p.w}×${p.h}`).join('\n');
+        }
+      }
+      const hint = document.getElementById('builder-hint');
+      if (hint) {
+        hint.innerHTML = builderPosOn
+          ? 'POS on — click a <b style="color:#7af">border slot</b> to add a tree'
+          : 'POS off — click a tree to show its granular pieces';
+      }
+    }
+
+    let activeOverlap = null;
+    function openOverlapModal(ov) {
+      activeOverlap = ov;
+      const modal = document.getElementById('overlap-modal');
+      document.getElementById('overlap-modal-title').textContent =
+        `${ov.kind} overlap · ${ov.keeps.map(k=>`(${k[0]},${k[1]})`).join(' → ')}`;
+      document.getElementById('overlap-modal-hint').textContent =
+        'Layers overlap here. Pick a granular combo to fill the join.';
+      const list = document.getElementById('overlap-combo-list');
+      list.innerHTML = '';
+      for (const c of (ov.combos || [])) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'overlap-combo';
+        const tag = c.default ? ' · default' : '';
+        btn.innerHTML = `<b>${c.label}${tag}</b><div class="hint">${c.id} · ${c.cells.length} tiles</div>`;
+        btn.addEventListener('click', () => applyOverlapCombo(ov.id, c.id));
+        list.appendChild(btn);
+      }
+      modal.classList.add('open');
+    }
+
+    function closeOverlapModal() {
+      document.getElementById('overlap-modal')?.classList.remove('open');
+      activeOverlap = null;
+    }
+
+    async function applyOverlapCombo(overlapId, comboId) {
+      setStatus(`Applying ${comboId}…`);
+      const r = await fetch('/api/builder/apply_overlap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          keeps: builderKeeps,
+          overlap_id: overlapId,
+          combo_id: comboId,
+        }),
+      });
+      const j = await r.json();
+      if (!j.ok && j.error) { setStatus(j.error, 'err'); return; }
+      builderState = j;
+      closeOverlapModal();
+      renderBuilder(true);
+      setStatus(`Applied ${comboId} on ${overlapId}`, 'ok');
+    }
+
+    async function builderAddKeep(y, x) {
+      builderHistory.push(builderKeeps.map(k => k.slice()));
+      builderKeeps.push([y, x]);
+      // dedupe
+      const seen = new Set();
+      builderKeeps = builderKeeps.filter(k => {
+        const key = k[0] + ',' + k[1];
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      await builderCompose();
+    }
+
+    async function builderReset() {
+      builderHistory = [];
+      builderKeeps = [[0, 0]];
+      builderSelected = null;
+      await builderCompose();
+    }
+
+    function toggleBuilderPos() {
+      builderPosOn = !builderPosOn;
+      const btn = document.getElementById('btn-builder-pos');
+      if (btn) {
+        btn.classList.toggle('on', builderPosOn);
+        btn.title = builderPosOn
+          ? 'Hide add-tree positions so you can select a tree'
+          : 'Show add-tree positions';
+      }
+      if (!builderPosOn && !builderSelected && builderKeeps.length === 1) {
+        builderSelected = builderKeeps[0][0] + ',' + builderKeeps[0][1];
+      }
+      renderBuilder(false);
+      if (builderState) {
+        setStatus(builderPosOn
+          ? `POS on · ${builderState.borders.length} position(s)`
+          : `POS off · ${builderSelected ? 'tree ' + builderSelected : 'click a tree'}`,
+          'ok');
+      }
+    }
+
+    async function builderUndo() {
+      if (!builderHistory.length) { setStatus('Nothing to undo'); return; }
+      builderKeeps = builderHistory.pop();
+      await builderCompose();
+    }
+
+    document.getElementById('btn-builder-reset')?.addEventListener('click', builderReset);
+    document.getElementById('btn-builder-undo')?.addEventListener('click', builderUndo);
+    document.getElementById('btn-builder-pos')?.addEventListener('click', toggleBuilderPos);
+    document.getElementById('overlap-modal-close')?.addEventListener('click', closeOverlapModal);
+    document.getElementById('overlap-modal')?.addEventListener('click', (e) => {
+      if (e.target && e.target.id === 'overlap-modal') closeOverlapModal();
+    });
   </script>
 </body>
 </html>
